@@ -1,0 +1,1434 @@
+diff --git a/bin/readprops.py b/bin/readprops.py
+index 4b92d63..043ef72 100644
+--- a/bin/readprops.py
++++ b/bin/readprops.py
+@@ -28,6 +28,10 @@ def readProps(prefsLoc):
+             subprocess.check_output(["git", "diff", "HEAD"]).decode("utf-8").strip()
+         )
+         suffix = sha
++        if os.getenv("MESHTASTIC_VERSION_SUFFIX"):
++            suffix = os.getenv("MESHTASTIC_VERSION_SUFFIX").strip()
++        elif "MUZI_KIDLOCK" in os.getenv("PLATFORMIO_BUILD_FLAGS", ""):
++            suffix = "kidlock"
+         # if isDirty:
+         #     # short for 'dirty', we want to keep our verstrings source for protobuf reasons
+         #     suffix = sha + "-d"
+diff --git a/src/graphics/Screen.cpp b/src/graphics/Screen.cpp
+index 39de336..b5dc1be 100644
+--- a/src/graphics/Screen.cpp
++++ b/src/graphics/Screen.cpp
+@@ -916,7 +916,7 @@ int32_t Screen::runOnce()
+     }
+ #endif
+ 
+-#ifndef DISABLE_WELCOME_UNSET
++#if !defined(DISABLE_WELCOME_UNSET) && !defined(MUZI_KIDLOCK)
+     if (!NotificationRenderer::isOverlayBannerShowing() && config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_UNSET) {
+ #if defined(OLED_TINY)
+         menuHandler::LoraRegionPicker();
+@@ -1965,6 +1965,11 @@ int Screen::handleInputEvent(const InputEvent *event)
+                        this->ui->getUiState()->currentFrame == framesetInfo.positions.home) {
+                 cannedMessageModule->LaunchWithDestination(NODENUM_BROADCAST);
+             } else if (event->inputEvent == INPUT_BROKER_SELECT) {
++#ifdef MUZI_KIDLOCK
++                if (isKidLockedFrame(this->ui->getUiState()->currentFrame)) {
++                    showSimpleBanner("Settings locked", 2000);
++                } else
++#endif
+                 if (this->ui->getUiState()->currentFrame == framesetInfo.positions.home) {
+                     menuHandler::homeBaseMenu();
+                 } else if (this->ui->getUiState()->currentFrame == framesetInfo.positions.system) {
+@@ -2013,6 +2018,25 @@ int Screen::handleInputEvent(const InputEvent *event)
+     return 0;
+ }
+ 
++#ifdef MUZI_KIDLOCK
++bool Screen::isKidLockedFrame(uint8_t frame) const
++{
++    if (frame == 255)
++        return false;
++    const auto &pos = framesetInfo.positions;
++    if (frame == pos.system || frame == pos.gps || frame == pos.clock || frame == pos.lora || frame == pos.wifi ||
++        frame == pos.settings || frame == pos.nodelist_nodes || frame == pos.nodelist_location ||
++        frame == pos.nodelist_lastheard || frame == pos.nodelist_hopsignal || frame == pos.nodelist_distance ||
++        frame == pos.nodelist_bearings) {
++        return true;
++    }
++    if (pos.firstFavorite != 255 && frame >= pos.firstFavorite && frame <= pos.lastFavorite) {
++        return true;
++    }
++    return false;
++}
++#endif
++
+ int Screen::handleAdminMessage(AdminModule_ObserverData *arg)
+ {
+     switch (arg->request->which_payload_variant) {
+diff --git a/src/graphics/Screen.h b/src/graphics/Screen.h
+index 401cba5..5a445cf 100644
+--- a/src/graphics/Screen.h
++++ b/src/graphics/Screen.h
+@@ -27,6 +27,9 @@ struct BannerOverlayOptions {
+ } // namespace graphics
+ 
+ bool shouldWakeOnReceivedMessage();
++#ifdef UNIT_TEST
++class KidlockTestShim;
++#endif
+ 
+ #if !HAS_SCREEN
+ #include "power.h"
+@@ -613,6 +616,12 @@ class Screen : public concurrency::OSThread
+     int handleUIFrameEvent(const UIFrameEvent *arg);
+     int handleInputEvent(const InputEvent *arg);
+     int handleAdminMessage(AdminModule_ObserverData *arg);
++#ifdef MUZI_KIDLOCK
++    bool isKidLockedFrame(uint8_t frame) const;
++#endif
++#ifdef UNIT_TEST
++    friend class ::KidlockTestShim;
++#endif
+ 
+     /// Used to force (super slow) eink displays to draw critical frames
+     void forceDisplay(bool forceUiUpdate = false);
+diff --git a/src/graphics/draw/DebugRenderer.cpp b/src/graphics/draw/DebugRenderer.cpp
+index 6472f3e..5fc91b2 100644
+--- a/src/graphics/draw/DebugRenderer.cpp
++++ b/src/graphics/draw/DebugRenderer.cpp
+@@ -644,6 +644,12 @@ void drawSystemScreen(OLEDDisplay *display, OLEDDisplayUiState *state, int16_t x
+ 
+     char *lastDot = strrchr(verbuf, '.');
+ 
++#ifdef MUZI_KIDLOCK
++    if (lastDot && strcmp(lastDot + 1, "kidlock") == 0) {
++        size_t prefixLen = (size_t)(lastDot - verbuf);
++        snprintf(appversionstr, sizeof(appversionstr), "Ver: %.*s-kidlock", (int)prefixLen, verbuf);
++    } else
++#endif
+     if (currentResolution == ScreenResolution::UltraLow) {
+         if (lastDot != nullptr) {
+             *lastDot = '\0';
+diff --git a/src/graphics/draw/MenuHandler.cpp b/src/graphics/draw/MenuHandler.cpp
+index 812d457..61283b2 100644
+--- a/src/graphics/draw/MenuHandler.cpp
++++ b/src/graphics/draw/MenuHandler.cpp
+@@ -536,6 +536,7 @@ void menuHandler::messageResponseMenu()
+     optionsArray[options] = "View Chats";
+     optionsEnumArray[options++] = ViewMode;
+ 
++#ifndef MUZI_KIDLOCK
+     // If viewing ALL chats, hide “Mute Chat”
+     if (mode != graphics::MessageRenderer::ThreadMode::ALL && mode != graphics::MessageRenderer::ThreadMode::DIRECT) {
+         const uint8_t chIndex = (threadChannel != 0) ? (uint8_t)threadChannel : channels.getPrimaryIndex();
+@@ -548,6 +549,7 @@ void menuHandler::messageResponseMenu()
+     // Delete submenu
+     optionsArray[options] = "Delete";
+     optionsEnumArray[options++] = DeleteMenu;
++#endif
+ 
+ #ifdef HAS_I2S
+     optionsArray[options] = "Read Aloud";
+@@ -580,6 +582,7 @@ void menuHandler::messageResponseMenu()
+             menuHandler::menuQueue = menuHandler::ReplyMenu;
+             screen->runNow();
+ 
++#ifndef MUZI_KIDLOCK
+         } else if (selected == MuteChannel) {
+             const uint8_t chIndex = (ch != 0) ? (uint8_t)ch : channels.getPrimaryIndex();
+             auto &chan = channels.getByIndex(chIndex);
+@@ -591,6 +594,7 @@ void menuHandler::messageResponseMenu()
+         } else if (selected == DeleteMenu) {
+             menuHandler::menuQueue = menuHandler::DeleteMessagesMenu;
+             screen->runNow();
++#endif
+ 
+ #ifdef HAS_I2S
+         } else if (selected == Aloud) {
+@@ -627,6 +631,16 @@ void menuHandler::replyMenu()
+ 
+     BannerOverlayOptions bannerOptions;
+ 
++#ifdef MUZI_KIDLOCK
++    static char kidlockReplyTitle[32];
++    const char *ch0Name = channels.getName(0);
++    if (ch0Name && ch0Name[0]) {
++        snprintf(kidlockReplyTitle, sizeof(kidlockReplyTitle), "Send to #%s", ch0Name);
++    } else {
++        snprintf(kidlockReplyTitle, sizeof(kidlockReplyTitle), "Send to Ch 0");
++    }
++    bannerOptions.message = kidlockReplyTitle;
++#else
+     // Dynamic title based on thread mode
+     auto mode = graphics::MessageRenderer::getThreadMode();
+     if (mode == graphics::MessageRenderer::ThreadMode::CHANNEL) {
+@@ -637,6 +651,7 @@ void menuHandler::replyMenu()
+         // View All
+         bannerOptions.message = "Reply to Last Msg";
+     }
++#endif
+ 
+     bannerOptions.optionsArrayPtr = optionsArray;
+     bannerOptions.optionsEnumPtr = optionsEnumArray;
+@@ -656,7 +671,12 @@ void menuHandler::replyMenu()
+ 
+         // Preset reply
+         if (selected == ReplyPreset) {
+-
++#ifdef MUZI_KIDLOCK
++            (void)mode;
++            (void)ch;
++            (void)peer;
++            cannedMessageModule->LaunchWithDestination(NODENUM_BROADCAST, 0);
++#else
+             if (mode == graphics::MessageRenderer::ThreadMode::CHANNEL) {
+                 cannedMessageModule->LaunchWithDestination(NODENUM_BROADCAST, ch);
+ 
+@@ -671,13 +691,18 @@ void menuHandler::replyMenu()
+                     cannedMessageModule->LaunchWithDestination(devicestate.rx_text_message.from);
+                 }
+             }
+-
++#endif
+             return;
+         }
+ 
+         // Freetext reply
+         if (selected == ReplyFreetext) {
+-
++#ifdef MUZI_KIDLOCK
++            (void)mode;
++            (void)ch;
++            (void)peer;
++            cannedMessageModule->LaunchFreetextWithDestination(NODENUM_BROADCAST, 0);
++#else
+             if (mode == graphics::MessageRenderer::ThreadMode::CHANNEL) {
+                 cannedMessageModule->LaunchFreetextWithDestination(NODENUM_BROADCAST, ch);
+ 
+@@ -692,7 +717,7 @@ void menuHandler::replyMenu()
+                     cannedMessageModule->LaunchFreetextWithDestination(devicestate.rx_text_message.from);
+                 }
+             }
+-
++#endif
+             return;
+         }
+     };
+diff --git a/src/input/InputBroker.cpp b/src/input/InputBroker.cpp
+index c84eb2c..982461f 100644
+--- a/src/input/InputBroker.cpp
++++ b/src/input/InputBroker.cpp
+@@ -268,7 +268,11 @@ void InputBroker::Init()
+         concurrency::mainDelay.interruptFromISR(&higherWake);
+     };
+     cancelConfig.singlePress = INPUT_BROKER_CANCEL;
++#ifdef MUZI_KIDLOCK
++    cancelConfig.longPress = INPUT_BROKER_NONE;
++#else
+     cancelConfig.longPress = INPUT_BROKER_SHUTDOWN;
++#endif
+     cancelConfig.longPressTime = 4000;
+     CancelButtonThread->initButton(cancelConfig);
+ #endif
+diff --git a/src/modules/CannedMessageModule.cpp b/src/modules/CannedMessageModule.cpp
+index 7d52893..69409b0 100644
+--- a/src/modules/CannedMessageModule.cpp
++++ b/src/modules/CannedMessageModule.cpp
+@@ -82,18 +82,27 @@ void CannedMessageModule::LaunchWithDestination(NodeNum newDest, uint8_t newChan
+ {
+     // Do NOT override explicit broadcast replies
+     // Only reuse lastDest in LaunchRepeatDestination()
+-
++#ifdef MUZI_KIDLOCK
++    (void)newDest;
++    (void)newChannel;
++    dest = NODENUM_BROADCAST;
++    channel = 0;
++#else
+     if (newDest == 0) {
+         dest = NODENUM_BROADCAST;
+     } else {
+         dest = newDest;
+     }
+     channel = newChannel;
++#endif
+ 
+     lastDest = dest;
+     lastChannel = channel;
+     lastDestSet = true;
+ 
++#ifdef MUZI_KIDLOCK
++    currentMessageIndex = 0;
++#else
+     // Upon activation, highlight "[Select Destination]"
+     int selectDestination = 0;
+     for (int i = 0; i < messagesCount; ++i) {
+@@ -103,6 +112,7 @@ void CannedMessageModule::LaunchWithDestination(NodeNum newDest, uint8_t newChan
+         }
+     }
+     currentMessageIndex = selectDestination;
++#endif
+ 
+     // This triggers the canned message list
+     updateState(CANNED_MESSAGE_RUN_STATE_ACTIVE, true);
+@@ -115,24 +125,34 @@ void CannedMessageModule::LaunchWithDestination(NodeNum newDest, uint8_t newChan
+ 
+ void CannedMessageModule::LaunchRepeatDestination()
+ {
++#ifdef MUZI_KIDLOCK
++    LaunchWithDestination(NODENUM_BROADCAST, 0);
++#else
+     if (!lastDestSet) {
+         LaunchWithDestination(NODENUM_BROADCAST, 0);
+     } else {
+         LaunchWithDestination(lastDest, lastChannel);
+     }
++#endif
+ }
+ 
+ void CannedMessageModule::LaunchFreetextWithDestination(NodeNum newDest, uint8_t newChannel)
+ {
+     // Do NOT override explicit broadcast replies
+     // Only reuse lastDest in LaunchRepeatDestination()
+-
++#ifdef MUZI_KIDLOCK
++    (void)newDest;
++    (void)newChannel;
++    dest = NODENUM_BROADCAST;
++    channel = 0;
++#else
+     if (newDest == 0) {
+         dest = NODENUM_BROADCAST;
+     } else {
+         dest = newDest;
+     }
+     channel = newChannel;
++#endif
+ 
+     lastDest = dest;
+     lastChannel = channel;
+@@ -170,8 +190,10 @@ int CannedMessageModule::splitConfiguredMessages()
+     // Temporary array to allow for insertion
+     const char *tempMessages[CANNED_MESSAGE_MODULE_MESSAGE_MAX_COUNT + 3] = {0};
+     int tempCount = 0;
++#ifndef MUZI_KIDLOCK
+     // Insert at position 0 (top)
+     tempMessages[tempCount++] = "[Select Destination]";
++#endif
+ #if defined(USE_VIRTUAL_KEYBOARD)
+     // Add a "Free Text" entry at the top if using a touch screen virtual keyboard
+     tempMessages[tempCount++] = "[-- Free Text --]";
+@@ -436,9 +458,14 @@ int CannedMessageModule::handleInputEvent(const InputEvent *event)
+     switch (runState) {
+     // Node/Channel destination selection mode: Handles character search, arrows, select, cancel, backspace
+     case CANNED_MESSAGE_RUN_STATE_DESTINATION_SELECTION:
++#ifdef MUZI_KIDLOCK
++        updateState(CANNED_MESSAGE_RUN_STATE_ACTIVE, true);
++        return 1;
++#else
+         if (handleDestinationSelectionInput(event, isUp, isDown, isSelect))
+             return 1;
+         return 0; // prevent fall-through to selector input
++#endif
+ 
+     // Free text input mode: Handles character input, cancel, backspace, select, etc.
+     case CANNED_MESSAGE_RUN_STATE_FREETEXT:
+@@ -520,6 +547,10 @@ bool CannedMessageModule::isSelectEvent(const InputEvent *event)
+ 
+ bool CannedMessageModule::handleTabSwitch(const InputEvent *event)
+ {
++#ifdef MUZI_KIDLOCK
++    (void)event;
++    return false;
++#else
+     if (event->kbchar != 0x09)
+         return false;
+ 
+@@ -539,6 +570,7 @@ bool CannedMessageModule::handleTabSwitch(const InputEvent *event)
+     notifyObservers(&e);
+     screen->forceDisplay();
+     return true;
++#endif
+ }
+ 
+ int CannedMessageModule::handleDestinationSelectionInput(const InputEvent *event, bool isUp, bool isDown, bool isSelect)
+@@ -701,8 +733,13 @@ bool CannedMessageModule::handleMessageSelectorInput(const InputEvent *event, bo
+         updateState(CANNED_MESSAGE_RUN_STATE_ACTION_DOWN);
+         handled = true;
+     } else if (isSelect) {
++#ifdef MUZI_KIDLOCK
++        if (messagesCount <= 0 || currentMessageIndex < 0 || currentMessageIndex >= messagesCount)
++            return true;
++#endif
+         const char *current = messages[currentMessageIndex];
+ 
++#ifndef MUZI_KIDLOCK
+         // [Select Destination] triggers destination selection UI
+         if (strcmp(current, "[Select Destination]") == 0) {
+             returnToCannedList = true;
+@@ -713,6 +750,7 @@ bool CannedMessageModule::handleMessageSelectorInput(const InputEvent *event, bo
+             screen->forceDisplay();
+             return true;
+         }
++#endif
+ 
+         // [Exit] returns to the main/inactive screen
+         if (strcmp(current, "[Exit]") == 0) {
+@@ -1037,6 +1075,10 @@ int CannedMessageModule::handleEmotePickerInput(const InputEvent *event)
+ 
+ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const char *message, bool wantReplies)
+ {
++#ifdef MUZI_KIDLOCK
++    dest = NODENUM_BROADCAST;
++    channel = 0;
++#endif
+     lastDest = dest;
+     lastChannel = channel;
+     lastDestSet = true;
+@@ -1262,10 +1304,12 @@ int32_t CannedMessageModule::runOnce()
+                 this->updateState(CANNED_MESSAGE_RUN_STATE_INACTIVE);
+             }
+         } else {
++#ifndef MUZI_KIDLOCK
+             if (strcmp(this->messages[this->currentMessageIndex], "[Select Destination]") == 0) {
+                 this->updateState(CANNED_MESSAGE_RUN_STATE_ACTIVE);
+                 return INT32_MAX;
+             }
++#endif
+             if ((this->messagesCount > this->currentMessageIndex) && (strlen(this->messages[this->currentMessageIndex]) > 0)) {
+                 if (strcmp(this->messages[this->currentMessageIndex], "~") == 0) {
+                     return INT32_MAX;
+@@ -1306,6 +1350,9 @@ int32_t CannedMessageModule::runOnce()
+         // Only auto-highlight [Select Destination] if we’re ACTIVELY browsing,
+         // not when coming back from a sent message.
+         if (this->runState == CANNED_MESSAGE_RUN_STATE_ACTIVE) {
++#ifdef MUZI_KIDLOCK
++            this->currentMessageIndex = 0;
++#else
+             int selectDestination = 0;
+             for (int i = 0; i < this->messagesCount; ++i) {
+                 if (strcmp(this->messages[i], "[Select Destination]") == 0) {
+@@ -1314,6 +1361,7 @@ int32_t CannedMessageModule::runOnce()
+                 }
+             }
+             this->currentMessageIndex = selectDestination;
++#endif
+             e.action = UIFrameEvent::Action::REGENERATE_FRAMESET;
+         }
+     } else if (this->runState == CANNED_MESSAGE_RUN_STATE_ACTION_UP) {
+diff --git a/src/modules/CannedMessageModule.h b/src/modules/CannedMessageModule.h
+index f6cb4d0..5a26464 100644
+--- a/src/modules/CannedMessageModule.h
++++ b/src/modules/CannedMessageModule.h
+@@ -52,6 +52,9 @@ struct NodeEntry {
+ class CannedMessageModule : public SinglePortModule, public Observable<const UIFrameEvent *>, private concurrency::OSThread
+ {
+   public:
++#ifdef UNIT_TEST
++    friend class KidlockTestShim;
++#endif
+     CannedMessageModule();
+ 
+     void LaunchWithDestination(NodeNum, uint8_t newChannel = 0);
+diff --git a/src/modules/SystemCommandsModule.cpp b/src/modules/SystemCommandsModule.cpp
+index 7e07414..b64fe06 100644
+--- a/src/modules/SystemCommandsModule.cpp
++++ b/src/modules/SystemCommandsModule.cpp
+@@ -33,6 +33,11 @@ int SystemCommandsModule::handleInputEvent(const InputEvent *event)
+     case INPUT_BROKER_MSG_FN_SYMBOL_ON:
+     case INPUT_BROKER_MSG_FN_SYMBOL_OFF:
+         return 0;
++#ifdef MUZI_KIDLOCK
++    case INPUT_BROKER_MSG_BRIGHTNESS_UP:
++    case INPUT_BROKER_MSG_BRIGHTNESS_DOWN:
++        return 0;
++#else
+     // Brightness
+     case INPUT_BROKER_MSG_BRIGHTNESS_UP:
+         IF_SCREEN(screen->increaseBrightness());
+@@ -42,6 +47,7 @@ int SystemCommandsModule::handleInputEvent(const InputEvent *event)
+         IF_SCREEN(screen->decreaseBrightness());
+         LOG_DEBUG("Decrease Screen Brightness");
+         return 0;
++#endif
+     // Mute
+     case INPUT_BROKER_MSG_MUTE_TOGGLE:
+         if (moduleConfig.external_notification.enabled && externalNotificationModule) {
+@@ -50,6 +56,11 @@ int SystemCommandsModule::handleInputEvent(const InputEvent *event)
+                 externalNotificationModule->getMute() ? "Notifications\nDisabled" : "Notifications\nEnabled", 3000);)
+         }
+         return 0;
++#ifdef MUZI_KIDLOCK
++    case INPUT_BROKER_MSG_BLUETOOTH_TOGGLE:
++    case INPUT_BROKER_MSG_REBOOT:
++        return 0;
++#else
+     // Bluetooth
+     case INPUT_BROKER_MSG_BLUETOOTH_TOGGLE:
+         config.bluetooth.enabled = !config.bluetooth.enabled;
+@@ -83,10 +94,17 @@ int SystemCommandsModule::handleInputEvent(const InputEvent *event)
+         rebootAtMsec = millis() + DEFAULT_REBOOT_SECONDS * 1000;
+         // runState = CANNED_MESSAGE_RUN_STATE_INACTIVE;
+         return true;
++#endif
+     }
+ 
+     switch (event->inputEvent) {
+         // GPS
++#ifdef MUZI_KIDLOCK
++    case INPUT_BROKER_GPS_TOGGLE:
++    case INPUT_BROKER_SHUTDOWN:
++    case INPUT_BROKER_FACTORY_RST:
++        return true;
++#else
+     case INPUT_BROKER_GPS_TOGGLE:
+ #if !MESHTASTIC_EXCLUDE_GPS
+         if (gps) {
+@@ -102,6 +120,7 @@ int SystemCommandsModule::handleInputEvent(const InputEvent *event)
+         }
+ #endif
+         return true;
++#endif
+     // Mesh ping
+     case INPUT_BROKER_SEND_PING:
+         service->refreshLocalMeshNode();
+@@ -111,6 +130,7 @@ int SystemCommandsModule::handleInputEvent(const InputEvent *event)
+             IF_SCREEN(screen->showSimpleBanner("Node Info\nSent", 3000));
+         }
+         return true;
++#ifndef MUZI_KIDLOCK
+     // Power control
+     case INPUT_BROKER_SHUTDOWN:
+         shutdownAtMsec = millis();
+@@ -126,6 +146,7 @@ int SystemCommandsModule::handleInputEvent(const InputEvent *event)
+             screen->showSimpleBanner("Rebooting...", 0); // stays on screen
+         rebootAtMsec = (DEFAULT_REBOOT_SECONDS < 0) ? 0 : (millis() + DEFAULT_REBOOT_SECONDS * 1000);
+         return true;
++#endif
+ 
+     default:
+         // No other input events handled here
+diff --git a/test/test_kidlock/test_main.cpp b/test/test_kidlock/test_main.cpp
+new file mode 100644
+index 0000000..31da83a
+--- /dev/null
++++ b/test/test_kidlock/test_main.cpp
+@@ -0,0 +1,919 @@
++#include "MeshTypes.h"
++#include "TestUtil.h"
++#include <unity.h>
++
++#if defined(MUZI_KIDLOCK) && HAS_SCREEN
++
++#include "Channels.h"
++#include "MeshService.h"
++#include "MessageStore.h"
++#include "NodeDB.h"
++#include "RadioInterface.h"
++#include "GPSStatus.h"
++#include "PowerStatus.h"
++#include "Router.h"
++#include "airtime.h"
++#include "graphics/Screen.h"
++#include "graphics/SharedUIDisplay.h"
++#include "graphics/draw/ClockRenderer.h"
++#include "graphics/draw/DebugRenderer.h"
++#include "graphics/draw/MenuHandler.h"
++#include "graphics/draw/MessageRenderer.h"
++#include "graphics/draw/NodeListRenderer.h"
++#include "graphics/draw/NotificationRenderer.h"
++#include "graphics/draw/UIRenderer.h"
++#include "input/InputBroker.h"
++#include "main.h"
++#include "mesh/generated/meshtastic/cannedmessages.pb.h"
++#include "modules/CannedMessageModule.h"
++#include "modules/ExternalNotificationModule.h"
++#include "modules/SystemCommandsModule.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++extern bool osk_found;
++extern bool kb_found;
++extern meshtastic_CannedMessageModuleConfig cannedMessageModuleConfig;
++extern MessageStore messageStore;
++extern Router *router;
++extern ExternalNotificationModule *externalNotificationModule;
++extern meshtastic::PowerStatus *powerStatus;
++extern meshtastic::GPSStatus *gpsStatus;
++extern AirTime *airTime;
++
++// 128x128 in-memory OLED display matching Muzi Works SuperBase SH1107 geometry
++class MockOLEDDisplay : public OLEDDisplay
++{
++  public:
++    MockOLEDDisplay()
++    {
++        setGeometry(GEOMETRY_RAWMODE, 128, 128);
++        allocateBuffer();
++        clear();
++    }
++    void display(void) override {}
++    int getBufferOffset(void) override { return 0; }
++    bool connect() override { return true; }
++    void sendCommand(uint8_t command) override { (void)command; }
++
++    bool getPixel(int x, int y) const
++    {
++        if (!buffer || x < 0 || x >= (int)this->width() || y < 0 || y >= (int)this->height())
++            return false;
++        return (buffer[x + (y / 8) * this->width()] & (1 << (y & 7))) != 0;
++    }
++
++    void dumpPBM(const char *path) const
++    {
++        FILE *f = fopen(path, "w");
++        if (!f)
++            return;
++        int w = (int)this->width();
++        int h = (int)this->height();
++        fprintf(f, "P1\n%d %d\n", w, h);
++        for (int y = 0; y < h; ++y) {
++            for (int x = 0; x < w; ++x) {
++                fputc(getPixel(x, y) ? '1' : '0', f);
++                fputc((x + 1 == w) ? '\n' : ' ', f);
++            }
++        }
++        fclose(f);
++    }
++};
++
++class MockRadioInterface : public RadioInterface
++{
++  public:
++    ErrorCode send(meshtastic_MeshPacket *p) override
++    {
++        if (p)
++            packetPool.release(p);
++        return ERRNO_OK;
++    }
++    uint32_t getPacketTime(uint32_t totalPacketLen, bool received = false) override
++    {
++        (void)totalPacketLen;
++        (void)received;
++        return 100;
++    }
++};
++
++class KidlockTestShim
++{
++  public:
++    static bool checkLockedFrame(const graphics::Screen &scr, uint8_t frame) { return scr.isKidLockedFrame(frame); }
++
++    static void attachMockDisplay(graphics::Screen &scr, OLEDDisplay *disp, OLEDDisplayUi *uiObj)
++    {
++        scr.dispdev = disp;
++        scr.ui = uiObj;
++        scr.screenOn = true;
++        scr.showingNormalScreen = true;
++    }
++
++    static void setCurrentFrame(graphics::Screen &scr, uint8_t frameIdx)
++    {
++        scr.ui->getUiState()->currentFrame = frameIdx;
++        scr.showingNormalScreen = true;
++        scr.screenOn = true;
++    }
++
++    static int injectInput(graphics::Screen &scr, const InputEvent *ev) { return scr.handleInputEvent(ev); }
++
++    static void assignAllFramePositions(graphics::Screen &scr)
++    {
++        auto &pos = scr.framesetInfo.positions;
++        pos.home = 0;
++        pos.textMessage = 1;
++        pos.clock = 2;
++        pos.gps = 3;
++        pos.lora = 4;
++        pos.nodelist_nodes = 5;
++        pos.nodelist_location = 6;
++        pos.nodelist_lastheard = 7;
++        pos.nodelist_hopsignal = 8;
++        pos.nodelist_distance = 9;
++        pos.nodelist_bearings = 10;
++        pos.firstFavorite = 11;
++        pos.lastFavorite = 13;
++        pos.system = 14;
++        pos.wifi = 15;
++        pos.settings = 16;
++    }
++
++    static bool anyInfoScreenHiddenByDefault(const graphics::Screen &scr)
++    {
++        const auto &h = scr.hiddenFrames;
++        return h.home || h.textMessage || h.clock || h.lora || h.system || h.show_favorites
++#if HAS_GPS
++               || h.gps
++#endif
++#ifndef USE_EINK
++               || h.nodelist_nodes || h.nodelist_location
++#endif
++            ;
++    }
++
++    static int splitMessages(CannedMessageModule &cm) { return cm.splitConfiguredMessages(); }
++    static int getMessageCount(const CannedMessageModule &cm) { return cm.messagesCount; }
++    static int getCurrentIndex(const CannedMessageModule &cm) { return cm.currentMessageIndex; }
++    static void setCurrentIndex(CannedMessageModule &cm, int idx) { cm.currentMessageIndex = idx; }
++    static const char *getMessageAt(const CannedMessageModule &cm, int i) { return cm.messages[i]; }
++    static NodeNum getDest(const CannedMessageModule &cm) { return cm.dest; }
++    static ChannelIndex getChannel(const CannedMessageModule &cm) { return cm.channel; }
++    static cannedMessageModuleRunState getRunState(const CannedMessageModule &cm) { return cm.runState; }
++    static void setRunState(CannedMessageModule &cm, cannedMessageModuleRunState st) { cm.runState = st; }
++    static bool callTabSwitch(CannedMessageModule &cm, const InputEvent *ev) { return cm.handleTabSwitch(ev); }
++    static int callHandleInput(CannedMessageModule &cm, const InputEvent *ev) { return cm.handleInputEvent(ev); }
++    static bool callSelectorInput(CannedMessageModule &cm, const InputEvent *ev, bool u, bool d, bool s)
++    {
++        return cm.handleMessageSelectorInput(ev, u, d, s);
++    }
++    static int32_t callRunOnce(CannedMessageModule &cm) { return cm.runOnce(); }
++    static void callDrawFrame(CannedMessageModule &cm, OLEDDisplay *d, OLEDDisplayUiState *s) { cm.drawFrame(d, s, 0, 0); }
++    static void setDestAndChannel(CannedMessageModule &cm, NodeNum d, ChannelIndex ch)
++    {
++        cm.dest = d;
++        cm.channel = ch;
++    }
++    static void callSendText(CannedMessageModule &cm, NodeNum d, ChannelIndex ch, const char *msg)
++    {
++        cm.sendText(d, ch, msg, true);
++    }
++    static NodeNum getLastSentNode(const CannedMessageModule &cm) { return cm.lastSentNode; }
++    static void resetCannedState(CannedMessageModule &cm)
++    {
++        cm.runState = CANNED_MESSAGE_RUN_STATE_INACTIVE;
++        cm.currentMessageIndex = -1;
++        cm.freetext = "";
++        cm.payload = 0;
++    }
++};
++
++class DummyScreen : public graphics::Screen
++{
++  public:
++    DummyScreen()
++        : graphics::Screen(ScanI2C::DeviceAddress{ScanI2C::I2CPort::NO_I2C, 0},
++                           meshtastic_Config_DisplayConfig_OledType_OLED_AUTO, GEOMETRY_128_64)
++    {
++    }
++};
++
++class CaptureRouter : public Router
++{
++  public:
++    NodeNum lastTo = 0;
++    ChannelIndex lastCh = 99;
++    bool lastPki = true;
++    int sendCount = 0;
++    char lastPayload[128] = {0};
++
++    void resetCapture()
++    {
++        lastTo = 0;
++        lastCh = 99;
++        lastPki = true;
++        sendCount = 0;
++        lastPayload[0] = '\0';
++    }
++
++    ErrorCode send(meshtastic_MeshPacket *p) override
++    {
++        if (p) {
++            lastTo = p->to;
++            lastCh = p->channel;
++            lastPki = p->pki_encrypted;
++            size_t n = p->decoded.payload.size;
++            if (n >= sizeof(lastPayload))
++                n = sizeof(lastPayload) - 1;
++            memcpy(lastPayload, p->decoded.payload.bytes, n);
++            lastPayload[n] = '\0';
++            sendCount++;
++            packetPool.release(p);
++        }
++        return ERRNO_OK;
++    }
++};
++
++class KidlockMockNodeDB : public NodeDB
++{
++  public:
++    std::vector<meshtastic_NodeInfoLite> testNodes;
++    void setupPeerWithKey(NodeNum peerNum)
++    {
++        testNodes.clear();
++        meshtastic_NodeInfoLite me = meshtastic_NodeInfoLite_init_zero;
++        me.num = 0x11111111;
++        me.has_user = true;
++        strncpy(me.user.long_name, "Kid SuperBase", sizeof(me.user.long_name) - 1);
++        strncpy(me.user.short_name, "KID", sizeof(me.user.short_name) - 1);
++        testNodes.push_back(me);
++
++        meshtastic_NodeInfoLite peer = meshtastic_NodeInfoLite_init_zero;
++        peer.num = peerNum;
++        peer.has_user = true;
++        strncpy(peer.user.long_name, "Parent Node", sizeof(peer.user.long_name) - 1);
++        strncpy(peer.user.short_name, "DAD", sizeof(peer.user.short_name) - 1);
++        peer.is_favorite = true;
++        peer.user.public_key.size = 32;
++        memset(peer.user.public_key.bytes, 0xAB, 32);
++        testNodes.push_back(peer);
++
++        myNodeInfo.my_node_num = me.num;
++        meshNodes = &testNodes;
++        numMeshNodes = testNodes.size();
++    }
++};
++
++static MockOLEDDisplay *mockDisp = nullptr;
++static OLEDDisplayUi *mockUi = nullptr;
++static DummyScreen *testScreen = nullptr;
++static CannedMessageModule *testCanned = nullptr;
++static KidlockMockNodeDB *testNodeDB = nullptr;
++static CaptureRouter *testRouter = nullptr;
++static MeshService *testService = nullptr;
++static InputBroker *testInputBroker = nullptr;
++static ExternalNotificationModule *testExtNotify = nullptr;
++
++static void noopFrame(OLEDDisplay *d, OLEDDisplayUiState *s, int16_t x, int16_t y)
++{
++    (void)d;
++    (void)s;
++    (void)x;
++    (void)y;
++}
++
++static FrameCallback dummyFrames[17];
++
++static void initSingletonsOnce()
++{
++    testNodeDB = new KidlockMockNodeDB();
++    nodeDB = testNodeDB;
++
++    testRouter = new CaptureRouter();
++    testRouter->addInterface(std::unique_ptr<RadioInterface>(new MockRadioInterface()));
++    router = testRouter;
++
++    testService = new MeshService();
++    service = testService;
++
++    testInputBroker = new InputBroker();
++    inputBroker = testInputBroker;
++
++    mockDisp = new MockOLEDDisplay();
++    graphics::currentResolution = graphics::determineScreenResolution(mockDisp->height(), mockDisp->width());
++    mockUi = new OLEDDisplayUi(mockDisp);
++    for (int i = 0; i < 17; ++i)
++        dummyFrames[i] = noopFrame;
++    mockUi->setFrames(dummyFrames, 17);
++    mockUi->init();
++
++    testScreen = new DummyScreen();
++    KidlockTestShim::attachMockDisplay(*testScreen, mockDisp, mockUi);
++    screen = testScreen;
++
++    testCanned = new CannedMessageModule();
++    cannedMessageModule = testCanned;
++
++    powerStatus = new meshtastic::PowerStatus(meshtastic::OptTrue, meshtastic::OptFalse, meshtastic::OptFalse, 3980, 86);
++    gpsStatus = new meshtastic::GPSStatus();
++    airTime = new AirTime();
++    testExtNotify = new ExternalNotificationModule();
++    externalNotificationModule = testExtNotify;
++}
++
++void setUp(void)
++{
++    memset(&config, 0, sizeof(config));
++    memset(&moduleConfig, 0, sizeof(moduleConfig));
++    memset(&cannedMessageModuleConfig, 0, sizeof(cannedMessageModuleConfig));
++    config.lora.region = meshtastic_Config_LoRaConfig_RegionCode_US;
++    config.lora.use_preset = true;
++    config.lora.modem_preset = meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST;
++    config.lora.channel_num = 20;
++    config.lora.tx_enabled = true;
++    config.position.gps_mode = meshtastic_Config_PositionConfig_GpsMode_ENABLED;
++    config.device.buzzer_mode = meshtastic_Config_DeviceConfig_BuzzerMode_ALL_ENABLED;
++    moduleConfig.external_notification.enabled = true;
++    testExtNotify->setMute(false);
++
++    osk_found = true;
++    kb_found = false;
++
++    testNodeDB->setupPeerWithKey(0x22222222);
++    testRouter->resetCapture();
++    messageStore.clearAllMessages();
++    KidlockTestShim::resetCannedState(*testCanned);
++
++    // Configure Channel 0 as #Family and Channel 1 as #LongFast
++    auto &ch0 = channels.getByIndex(0);
++    ch0.role = meshtastic_Channel_Role_PRIMARY;
++    ch0.has_settings = true;
++    ch0.settings.has_module_settings = true;
++    ch0.settings.module_settings.is_muted = false;
++    strncpy(ch0.settings.name, "Family", sizeof(ch0.settings.name) - 1);
++    auto &ch1 = channels.getByIndex(1);
++    ch1.role = meshtastic_Channel_Role_SECONDARY;
++    ch1.has_settings = true;
++    strncpy(ch1.settings.name, "LongFast", sizeof(ch1.settings.name) - 1);
++
++    graphics::NotificationRenderer::resetBanner();
++    graphics::NotificationRenderer::textInputCallback = nullptr;
++    if (graphics::NotificationRenderer::virtualKeyboard) {
++        delete graphics::NotificationRenderer::virtualKeyboard;
++        graphics::NotificationRenderer::virtualKeyboard = nullptr;
++    }
++    mockDisp->clear();
++}
++
++void tearDown(void) {}
++
++// === Round 1 Core Tests (1-13) ===
++
++void test_all_info_screens_visible_by_default()
++{
++    TEST_ASSERT_FALSE_MESSAGE(KidlockTestShim::anyInfoScreenHiddenByDefault(*testScreen),
++                              "All standard info screens must default to visible");
++}
++
++void test_locked_vs_allowed_frames()
++{
++    KidlockTestShim::assignAllFramePositions(*testScreen);
++    TEST_ASSERT_FALSE(KidlockTestShim::checkLockedFrame(*testScreen, 0));
++    TEST_ASSERT_FALSE(KidlockTestShim::checkLockedFrame(*testScreen, 1));
++    TEST_ASSERT_FALSE(KidlockTestShim::checkLockedFrame(*testScreen, 255));
++    for (uint8_t f = 2; f <= 16; ++f) {
++        TEST_ASSERT_TRUE(KidlockTestShim::checkLockedFrame(*testScreen, f));
++    }
++}
++
++void test_live_select_event_on_every_locked_frame_shows_settings_locked()
++{
++    KidlockTestShim::assignAllFramePositions(*testScreen);
++    InputEvent selectEv = {};
++    selectEv.inputEvent = INPUT_BROKER_SELECT;
++
++    const uint8_t lockedFrames[] = {2, 3, 4, 5, 6, 11, 12, 13, 14, 15};
++    for (uint8_t f : lockedFrames) {
++        graphics::NotificationRenderer::resetBanner();
++        KidlockTestShim::setCurrentFrame(*testScreen, f);
++        KidlockTestShim::injectInput(*testScreen, &selectEv);
++        TEST_ASSERT_EQUAL_STRING("Settings locked", graphics::NotificationRenderer::alertBannerMessage);
++        TEST_ASSERT_EQUAL_UINT8(0, graphics::NotificationRenderer::alertBannerOptions);
++    }
++}
++
++void test_live_home_up_key_launches_channel_0_quick_send()
++{
++    KidlockTestShim::assignAllFramePositions(*testScreen);
++    KidlockTestShim::setCurrentFrame(*testScreen, 0);
++    InputEvent upEv = {};
++    upEv.inputEvent = INPUT_BROKER_UP;
++    KidlockTestShim::injectInput(*testScreen, &upEv);
++
++    TEST_ASSERT_EQUAL_INT(CANNED_MESSAGE_RUN_STATE_ACTIVE, KidlockTestShim::getRunState(*testCanned));
++    TEST_ASSERT_EQUAL_UINT32(NODENUM_BROADCAST, KidlockTestShim::getDest(*testCanned));
++    TEST_ASSERT_EQUAL_UINT8(0, KidlockTestShim::getChannel(*testCanned));
++}
++
++void test_canned_messages_removes_select_destination_and_keeps_freetext()
++{
++    strncpy(cannedMessageModuleConfig.messages, "Hi|Bye|Yes|No|Ok", sizeof(cannedMessageModuleConfig.messages) - 1);
++    int count = KidlockTestShim::splitMessages(*testCanned);
++    TEST_ASSERT_EQUAL_INT(7, count);
++    for (int i = 0; i < count; ++i) {
++        TEST_ASSERT_TRUE(strcmp(KidlockTestShim::getMessageAt(*testCanned, i), "[Select Destination]") != 0);
++    }
++    TEST_ASSERT_EQUAL_STRING("[-- Free Text --]", KidlockTestShim::getMessageAt(*testCanned, 0));
++    TEST_ASSERT_EQUAL_STRING("Hi", KidlockTestShim::getMessageAt(*testCanned, 1));
++    TEST_ASSERT_EQUAL_STRING("[Exit]", KidlockTestShim::getMessageAt(*testCanned, count - 1));
++}
++
++void test_canned_messages_empty_config_is_safe()
++{
++    cannedMessageModuleConfig.messages[0] = '\0';
++    int count = KidlockTestShim::splitMessages(*testCanned);
++    TEST_ASSERT_GREATER_OR_EQUAL_INT(2, count);
++    TEST_ASSERT_EQUAL_STRING("[-- Free Text --]", KidlockTestShim::getMessageAt(*testCanned, 0));
++    TEST_ASSERT_EQUAL_STRING("[Exit]", KidlockTestShim::getMessageAt(*testCanned, count - 1));
++}
++
++void test_destination_selection_and_tab_are_blocked()
++{
++    InputEvent tabEv = {};
++    tabEv.inputEvent = INPUT_BROKER_ANYKEY;
++    tabEv.kbchar = 0x09;
++    TEST_ASSERT_FALSE(KidlockTestShim::callTabSwitch(*testCanned, &tabEv));
++    TEST_ASSERT_NOT_EQUAL(CANNED_MESSAGE_RUN_STATE_DESTINATION_SELECTION, KidlockTestShim::getRunState(*testCanned));
++
++    KidlockTestShim::setRunState(*testCanned, CANNED_MESSAGE_RUN_STATE_DESTINATION_SELECTION);
++    InputEvent selEv = {};
++    selEv.inputEvent = INPUT_BROKER_SELECT;
++    KidlockTestShim::callHandleInput(*testCanned, &selEv);
++    TEST_ASSERT_EQUAL_INT(CANNED_MESSAGE_RUN_STATE_ACTIVE, KidlockTestShim::getRunState(*testCanned));
++}
++
++void test_all_launch_paths_clamp_to_channel_0_broadcast()
++{
++    testCanned->LaunchWithDestination(0x22222222, 3);
++    TEST_ASSERT_EQUAL_UINT32(NODENUM_BROADCAST, KidlockTestShim::getDest(*testCanned));
++    TEST_ASSERT_EQUAL_UINT8(0, KidlockTestShim::getChannel(*testCanned));
++
++    testCanned->LaunchFreetextWithDestination(0x22222222, 2);
++    TEST_ASSERT_EQUAL_UINT32(NODENUM_BROADCAST, KidlockTestShim::getDest(*testCanned));
++    TEST_ASSERT_EQUAL_UINT8(0, KidlockTestShim::getChannel(*testCanned));
++
++    KidlockTestShim::setDestAndChannel(*testCanned, 0x22222222, 4);
++    testCanned->LaunchRepeatDestination();
++    TEST_ASSERT_EQUAL_UINT32(NODENUM_BROADCAST, KidlockTestShim::getDest(*testCanned));
++    TEST_ASSERT_EQUAL_UINT8(0, KidlockTestShim::getChannel(*testCanned));
++}
++
++void test_send_text_forces_channel_0_broadcast_even_for_dm_peer_with_key()
++{
++    KidlockTestShim::callSendText(*testCanned, 0x22222222, 3, "Hi Family");
++
++    TEST_ASSERT_EQUAL_INT(1, testRouter->sendCount);
++    TEST_ASSERT_EQUAL_UINT32(NODENUM_BROADCAST, testRouter->lastTo);
++    TEST_ASSERT_EQUAL_UINT8(0, testRouter->lastCh);
++    TEST_ASSERT_FALSE(testRouter->lastPki);
++    TEST_ASSERT_EQUAL_STRING("Hi Family", testRouter->lastPayload);
++    TEST_ASSERT_EQUAL_UINT32(NODENUM_BROADCAST, KidlockTestShim::getLastSentNode(*testCanned));
++
++    const auto &msgs = messageStore.getMessages();
++    TEST_ASSERT_FALSE(msgs.empty());
++    const auto &last = msgs.back();
++    TEST_ASSERT_EQUAL_UINT32(NODENUM_BROADCAST, last.dest);
++    TEST_ASSERT_EQUAL_UINT8(0, last.channelIndex);
++    TEST_ASSERT_EQUAL_INT((int)MessageType::BROADCAST, (int)last.type);
++}
++
++void test_message_response_menu_omits_mute_and_delete()
++{
++    graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::CHANNEL, 0, 0);
++    graphics::menuHandler::messageResponseMenu();
++
++    uint8_t n = graphics::NotificationRenderer::alertBannerOptions;
++    TEST_ASSERT_EQUAL_UINT8(3, n);
++    for (uint8_t i = 0; i < n; ++i) {
++        const char *opt = graphics::NotificationRenderer::optionsArrayPtr[i];
++        TEST_ASSERT_TRUE(strcmp(opt, "Mute Channel") != 0);
++        TEST_ASSERT_TRUE(strcmp(opt, "Unmute Channel") != 0);
++        TEST_ASSERT_TRUE(strcmp(opt, "Delete") != 0);
++    }
++    TEST_ASSERT_EQUAL_STRING("Back", graphics::NotificationRenderer::optionsArrayPtr[0]);
++    TEST_ASSERT_EQUAL_STRING("Reply", graphics::NotificationRenderer::optionsArrayPtr[1]);
++    TEST_ASSERT_EQUAL_STRING("View Chats", graphics::NotificationRenderer::optionsArrayPtr[2]);
++}
++
++void test_reply_menu_from_dm_thread_still_targets_channel_0()
++{
++    graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::DIRECT, -1, 0x22222222);
++    graphics::menuHandler::replyMenu();
++
++    TEST_ASSERT_EQUAL_STRING("Send to #Family", graphics::NotificationRenderer::alertBannerMessage);
++    TEST_ASSERT_TRUE(graphics::NotificationRenderer::alertBannerCallback != nullptr);
++
++    graphics::NotificationRenderer::alertBannerCallback(1);
++    TEST_ASSERT_EQUAL_UINT32(NODENUM_BROADCAST, KidlockTestShim::getDest(*testCanned));
++    TEST_ASSERT_EQUAL_UINT8(0, KidlockTestShim::getChannel(*testCanned));
++}
++
++void test_home_menu_keeps_temp_mute_sleep_and_send_position()
++{
++    graphics::menuHandler::homeBaseMenu();
++
++    bool foundMute = false, foundSleep = false, foundSendPos = false;
++    uint8_t n = graphics::NotificationRenderer::alertBannerOptions;
++    for (uint8_t i = 0; i < n; ++i) {
++        const char *opt = graphics::NotificationRenderer::optionsArrayPtr[i];
++        if (strcmp(opt, "Temporarily Mute") == 0)
++            foundMute = true;
++        if (strcmp(opt, "Sleep Screen") == 0)
++            foundSleep = true;
++        if (strcmp(opt, "Send Position") == 0)
++            foundSendPos = true;
++    }
++    TEST_ASSERT_TRUE(foundMute);
++    TEST_ASSERT_TRUE(foundSleep);
++    TEST_ASSERT_TRUE(foundSendPos);
++}
++
++void test_system_commands_blocks_shutdown_gps_bt_reboot_and_factory_reset()
++{
++    SystemCommandsModule sysCmd;
++    config.bluetooth.enabled = true;
++    shutdownAtMsec = 0;
++    rebootAtMsec = 0;
++
++    InputEvent ev = {};
++    ev.inputEvent = INPUT_BROKER_SHUTDOWN;
++    sysCmd.handleInputEvent(&ev);
++    TEST_ASSERT_EQUAL_UINT32(0, shutdownAtMsec);
++
++    ev = {};
++    ev.inputEvent = INPUT_BROKER_FACTORY_RST;
++    sysCmd.handleInputEvent(&ev);
++    TEST_ASSERT_EQUAL_UINT32(0, rebootAtMsec);
++    TEST_ASSERT_TRUE(config.bluetooth.enabled);
++
++    ev = {};
++    ev.inputEvent = INPUT_BROKER_ANYKEY;
++    ev.kbchar = INPUT_BROKER_MSG_BLUETOOTH_TOGGLE;
++    sysCmd.handleInputEvent(&ev);
++    TEST_ASSERT_TRUE(config.bluetooth.enabled);
++    TEST_ASSERT_EQUAL_UINT32(0, rebootAtMsec);
++
++    ev = {};
++    ev.inputEvent = INPUT_BROKER_ANYKEY;
++    ev.kbchar = INPUT_BROKER_MSG_REBOOT;
++    sysCmd.handleInputEvent(&ev);
++    TEST_ASSERT_EQUAL_UINT32(0, rebootAtMsec);
++
++    ev = {};
++    ev.inputEvent = INPUT_BROKER_GPS_TOGGLE;
++    sysCmd.handleInputEvent(&ev);
++    TEST_ASSERT_EQUAL_UINT32(0, shutdownAtMsec);
++}
++
++// === Round 2 Deep Adversarial Tests (14-21) ===
++
++void test_rapid_button_mash_during_settings_locked_banner_never_mutates()
++{
++    KidlockTestShim::assignAllFramePositions(*testScreen);
++    graphics::menuHandler::homeBaseMenu();
++    TEST_ASSERT_TRUE(graphics::NotificationRenderer::alertBannerCallback != nullptr);
++    graphics::NotificationRenderer::resetBanner();
++
++    KidlockTestShim::setCurrentFrame(*testScreen, 4); // LoRa
++    InputEvent ev = {};
++    ev.inputEvent = INPUT_BROKER_SELECT;
++    KidlockTestShim::injectInput(*testScreen, &ev);
++    TEST_ASSERT_EQUAL_STRING("Settings locked", graphics::NotificationRenderer::alertBannerMessage);
++    TEST_ASSERT_TRUE(graphics::NotificationRenderer::alertBannerCallback == nullptr);
++
++    const input_broker_event mash[] = {INPUT_BROKER_UP, INPUT_BROKER_DOWN, INPUT_BROKER_LEFT,
++                                       INPUT_BROKER_RIGHT, INPUT_BROKER_SELECT, INPUT_BROKER_SELECT_LONG};
++    for (auto code : mash) {
++        ev = {};
++        ev.inputEvent = code;
++        KidlockTestShim::injectInput(*testScreen, &ev);
++    }
++
++    TEST_ASSERT_EQUAL_INT(meshtastic_Config_LoRaConfig_RegionCode_US, config.lora.region);
++    TEST_ASSERT_EQUAL_INT(meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST, config.lora.modem_preset);
++    TEST_ASSERT_EQUAL_UINT32(20, config.lora.channel_num);
++    TEST_ASSERT_FALSE(testExtNotify->getMute());
++}
++
++void test_canned_list_up_down_wrap_around_without_select_destination()
++{
++    strncpy(cannedMessageModuleConfig.messages, "Hi|Bye|Yes|No|Ok", sizeof(cannedMessageModuleConfig.messages) - 1);
++    KidlockTestShim::splitMessages(*testCanned);
++    testCanned->LaunchWithDestination(NODENUM_BROADCAST, 0);
++
++    TEST_ASSERT_EQUAL_INT(0, KidlockTestShim::getCurrentIndex(*testCanned));
++    TEST_ASSERT_EQUAL_STRING("[-- Free Text --]", testCanned->getCurrentMessage());
++
++    InputEvent downEv = {};
++    downEv.inputEvent = INPUT_BROKER_DOWN;
++    for (int step = 1; step <= 6; ++step) {
++        KidlockTestShim::callHandleInput(*testCanned, &downEv);
++        KidlockTestShim::callRunOnce(*testCanned);
++        TEST_ASSERT_EQUAL_INT(step, KidlockTestShim::getCurrentIndex(*testCanned));
++    }
++    TEST_ASSERT_EQUAL_STRING("[Exit]", testCanned->getCurrentMessage());
++
++    KidlockTestShim::callHandleInput(*testCanned, &downEv);
++    KidlockTestShim::callRunOnce(*testCanned);
++    TEST_ASSERT_EQUAL_INT(0, KidlockTestShim::getCurrentIndex(*testCanned));
++    TEST_ASSERT_EQUAL_STRING("[-- Free Text --]", testCanned->getCurrentMessage());
++
++    InputEvent upEv = {};
++    upEv.inputEvent = INPUT_BROKER_UP;
++    KidlockTestShim::callHandleInput(*testCanned, &upEv);
++    KidlockTestShim::callRunOnce(*testCanned);
++    TEST_ASSERT_EQUAL_INT(6, KidlockTestShim::getCurrentIndex(*testCanned));
++    TEST_ASSERT_EQUAL_STRING("[Exit]", testCanned->getCurrentMessage());
++}
++
++void test_end_to_end_freetext_osk_keyboard_sends_to_channel_0()
++{
++    strncpy(cannedMessageModuleConfig.messages, "Hi|Bye|Yes|No|Ok", sizeof(cannedMessageModuleConfig.messages) - 1);
++    KidlockTestShim::splitMessages(*testCanned);
++    testCanned->LaunchWithDestination(0x22222222, 3);
++    TEST_ASSERT_EQUAL_INT(0, KidlockTestShim::getCurrentIndex(*testCanned));
++
++    InputEvent selEv = {};
++    selEv.inputEvent = INPUT_BROKER_SELECT;
++    KidlockTestShim::callHandleInput(*testCanned, &selEv);
++
++    TEST_ASSERT_EQUAL_INT((int)graphics::notificationTypeEnum::text_input,
++                          (int)graphics::NotificationRenderer::current_notification_type);
++    TEST_ASSERT_EQUAL_STRING("To: #Family", graphics::NotificationRenderer::alertBannerMessage);
++    TEST_ASSERT_TRUE(graphics::NotificationRenderer::textInputCallback != nullptr);
++
++    graphics::NotificationRenderer::textInputCallback("ON MY WAY");
++    KidlockTestShim::callRunOnce(*testCanned);
++
++    TEST_ASSERT_EQUAL_INT(1, testRouter->sendCount);
++    TEST_ASSERT_EQUAL_UINT32(NODENUM_BROADCAST, testRouter->lastTo);
++    TEST_ASSERT_EQUAL_UINT8(0, testRouter->lastCh);
++    TEST_ASSERT_FALSE(testRouter->lastPki);
++    TEST_ASSERT_EQUAL_STRING("ON MY WAY", testRouter->lastPayload);
++}
++
++void test_freetext_osk_cancel_recovers_cleanly_with_zero_packets()
++{
++    strncpy(cannedMessageModuleConfig.messages, "Hi|Bye", sizeof(cannedMessageModuleConfig.messages) - 1);
++    KidlockTestShim::splitMessages(*testCanned);
++    testCanned->LaunchWithDestination(NODENUM_BROADCAST, 0);
++
++    InputEvent selEv = {};
++    selEv.inputEvent = INPUT_BROKER_SELECT;
++    KidlockTestShim::callHandleInput(*testCanned, &selEv);
++    TEST_ASSERT_TRUE(graphics::NotificationRenderer::textInputCallback != nullptr);
++
++    graphics::NotificationRenderer::textInputCallback("");
++    TEST_ASSERT_EQUAL_INT(0, testRouter->sendCount);
++    TEST_ASSERT_EQUAL_INT(CANNED_MESSAGE_RUN_STATE_INACTIVE, KidlockTestShim::getRunState(*testCanned));
++    TEST_ASSERT_EQUAL_INT(-1, KidlockTestShim::getCurrentIndex(*testCanned));
++
++    testCanned->LaunchWithDestination(NODENUM_BROADCAST, 0);
++    TEST_ASSERT_EQUAL_INT(0, KidlockTestShim::getCurrentIndex(*testCanned));
++}
++
++void test_exit_and_cancel_recovery_plus_oob_selector_guard()
++{
++    strncpy(cannedMessageModuleConfig.messages, "Hi|Ok", sizeof(cannedMessageModuleConfig.messages) - 1);
++    KidlockTestShim::splitMessages(*testCanned);
++    testCanned->LaunchWithDestination(NODENUM_BROADCAST, 0);
++
++    InputEvent selEv = {};
++    selEv.inputEvent = INPUT_BROKER_SELECT;
++    KidlockTestShim::setCurrentIndex(*testCanned, -1);
++    TEST_ASSERT_TRUE(KidlockTestShim::callSelectorInput(*testCanned, &selEv, false, false, true));
++    KidlockTestShim::setCurrentIndex(*testCanned, 99);
++    TEST_ASSERT_TRUE(KidlockTestShim::callSelectorInput(*testCanned, &selEv, false, false, true));
++    TEST_ASSERT_EQUAL_INT(0, testRouter->sendCount);
++
++    KidlockTestShim::setCurrentIndex(*testCanned, KidlockTestShim::getMessageCount(*testCanned) - 1);
++    KidlockTestShim::callHandleInput(*testCanned, &selEv);
++    TEST_ASSERT_EQUAL_INT(CANNED_MESSAGE_RUN_STATE_INACTIVE, KidlockTestShim::getRunState(*testCanned));
++    TEST_ASSERT_EQUAL_INT(0, testRouter->sendCount);
++
++    testCanned->LaunchWithDestination(NODENUM_BROADCAST, 0);
++    InputEvent cancelEv = {};
++    cancelEv.inputEvent = INPUT_BROKER_CANCEL;
++    KidlockTestShim::callHandleInput(*testCanned, &cancelEv);
++    TEST_ASSERT_EQUAL_INT(CANNED_MESSAGE_RUN_STATE_INACTIVE, KidlockTestShim::getRunState(*testCanned));
++}
++
++void test_empty_messages_frame_select_opens_trimmed_menu_to_ch0()
++{
++    KidlockTestShim::assignAllFramePositions(*testScreen);
++    KidlockTestShim::setCurrentFrame(*testScreen, 1); // textMessage
++    TEST_ASSERT_TRUE(messageStore.getMessages().empty());
++
++    InputEvent selEv = {};
++    selEv.inputEvent = INPUT_BROKER_SELECT;
++    KidlockTestShim::injectInput(*testScreen, &selEv);
++
++    TEST_ASSERT_EQUAL_STRING("Message Action", graphics::NotificationRenderer::alertBannerMessage);
++    TEST_ASSERT_EQUAL_UINT8(2, graphics::NotificationRenderer::alertBannerOptions);
++    TEST_ASSERT_EQUAL_STRING("Back", graphics::NotificationRenderer::optionsArrayPtr[0]);
++    TEST_ASSERT_EQUAL_STRING("New Preset Msg", graphics::NotificationRenderer::optionsArrayPtr[1]);
++
++    graphics::NotificationRenderer::alertBannerCallback(1);
++    TEST_ASSERT_EQUAL_INT(CANNED_MESSAGE_RUN_STATE_ACTIVE, KidlockTestShim::getRunState(*testCanned));
++    TEST_ASSERT_EQUAL_UINT32(NODENUM_BROADCAST, KidlockTestShim::getDest(*testCanned));
++    TEST_ASSERT_EQUAL_UINT8(0, KidlockTestShim::getChannel(*testCanned));
++}
++
++void test_home_temporarily_mute_toggles_ram_only_not_channel_mute()
++{
++    TEST_ASSERT_FALSE(testExtNotify->getMute());
++    graphics::menuHandler::homeBaseMenu();
++    TEST_ASSERT_EQUAL_STRING("Temporarily Mute", graphics::NotificationRenderer::optionsArrayPtr[1]);
++    graphics::NotificationRenderer::alertBannerCallback(1);
++    TEST_ASSERT_TRUE(testExtNotify->getMute());
++    TEST_ASSERT_FALSE(channels.getByIndex(0).settings.module_settings.is_muted);
++
++    graphics::menuHandler::homeBaseMenu();
++    TEST_ASSERT_EQUAL_STRING("Unmute", graphics::NotificationRenderer::optionsArrayPtr[1]);
++    graphics::NotificationRenderer::alertBannerCallback(1);
++    TEST_ASSERT_FALSE(testExtNotify->getMute());
++}
++
++void test_adversarial_preset_named_select_destination_and_unnamed_ch0()
++{
++    strncpy(cannedMessageModuleConfig.messages, "[Select Destination]|Hi", sizeof(cannedMessageModuleConfig.messages) - 1);
++    KidlockTestShim::splitMessages(*testCanned);
++    testCanned->LaunchWithDestination(NODENUM_BROADCAST, 0);
++    KidlockTestShim::setCurrentIndex(*testCanned, 1);
++    InputEvent selEv = {};
++    selEv.inputEvent = INPUT_BROKER_SELECT;
++    KidlockTestShim::callHandleInput(*testCanned, &selEv);
++    TEST_ASSERT_NOT_EQUAL(CANNED_MESSAGE_RUN_STATE_DESTINATION_SELECTION, KidlockTestShim::getRunState(*testCanned));
++
++    channels.getByIndex(0).settings.name[0] = '\0';
++    graphics::menuHandler::replyMenu();
++    TEST_ASSERT_TRUE(strncmp(graphics::NotificationRenderer::alertBannerMessage, "Send to #", 9) == 0 ||
++                     strcmp(graphics::NotificationRenderer::alertBannerMessage, "Send to Ch 0") == 0);
++}
++
++void test_firmware_version_has_kidlock_tag_and_fits_protobuf_and_ios_parser()
++{
++    const char *ver = optstr(APP_VERSION);
++    TEST_ASSERT_NOT_NULL(ver);
++    // Must fit meshtastic_DeviceMetadata.firmware_version char[18] (<= 17 chars + NUL)
++    TEST_ASSERT_LESS_OR_EQUAL_UINT(17, strlen(ver));
++    // Must contain .kidlock suffix after MAJOR.MINOR.PATCH so iOS lastIndex(of: ".") parses 2.7.26 cleanly
++    const char *lastDot = strrchr(ver, '.');
++    TEST_ASSERT_NOT_NULL(lastDot);
++    TEST_ASSERT_EQUAL_STRING("kidlock", lastDot + 1);
++    TEST_ASSERT_EQUAL_INT(0, strncmp(ver, optstr(APP_VERSION_SHORT), (size_t)(lastDot - ver)));
++}
++
++// === Real 128x128 OLED Framebuffer Screenshot Capture ===
++
++static void saveFrameWithBanner(const char *dir, const char *filename,
++                                void (*bgDraw)(OLEDDisplay *, OLEDDisplayUiState *, int16_t, int16_t))
++{
++    char path[256];
++    snprintf(path, sizeof(path), "%s/%s", dir, filename);
++    mockDisp->clear();
++    if (bgDraw) {
++        bgDraw(mockDisp, mockUi->getUiState(), 0, 0);
++    }
++    graphics::NotificationRenderer::drawBannercallback(mockDisp, mockUi->getUiState());
++    mockDisp->dumpPBM(path);
++}
++
++static void captureAllScreenshots(const char *dir)
++{
++    setUp();
++    KidlockTestShim::assignAllFramePositions(*testScreen);
++    strncpy(cannedMessageModuleConfig.messages, "Hi|Bye|Yes|No|Ok", sizeof(cannedMessageModuleConfig.messages) - 1);
++    KidlockTestShim::splitMessages(*testCanned);
++
++    StoredMessage sm = {};
++    sm.timestamp = 1797210000;
++    sm.sender = 0x22222222;
++    sm.dest = NODENUM_BROADCAST;
++    sm.channelIndex = 0;
++    sm.type = MessageType::BROADCAST;
++    const char *sampleMsg = "Heading home in 10 min!";
++    sm.textLength = strlen(sampleMsg);
++    sm.textOffset = MessageStore::storeText(sampleMsg, sm.textLength);
++    messageStore.addLiveMessage(sm);
++
++    InputEvent selEv = {};
++    selEv.inputEvent = INPUT_BROKER_SELECT;
++
++    // 1. Node List screen -> Select -> "Settings locked"
++    graphics::NotificationRenderer::resetBanner();
++    KidlockTestShim::setCurrentFrame(*testScreen, 5);
++    KidlockTestShim::injectInput(*testScreen, &selEv);
++    saveFrameWithBanner(dir, "01_nodelist_settings_locked.pbm", graphics::NodeListRenderer::drawDynamicListScreen_Nodes);
++
++    // 2. System screen -> Select -> "Settings locked"
++    graphics::NotificationRenderer::resetBanner();
++    KidlockTestShim::setCurrentFrame(*testScreen, 14);
++    KidlockTestShim::injectInput(*testScreen, &selEv);
++    saveFrameWithBanner(dir, "02_system_settings_locked.pbm", graphics::DebugRenderer::drawSystemScreen);
++
++    // 3. Clock screen (read-only info preserved!)
++    graphics::NotificationRenderer::resetBanner();
++    saveFrameWithBanner(dir, "03_clock_info_readonly.pbm", graphics::ClockRenderer::drawDigitalClockFrame);
++
++    // 4. Home Action menu (Temp Mute, Sleep Screen, Send Position)
++    graphics::NotificationRenderer::resetBanner();
++    KidlockTestShim::setCurrentFrame(*testScreen, 0);
++    KidlockTestShim::injectInput(*testScreen, &selEv);
++    saveFrameWithBanner(dir, "04_home_action_menu.pbm", graphics::UIRenderer::drawDeviceFocused);
++
++    // 5. Message Action menu (trimmed: Back, Reply, View Chats — no Mute Channel / Delete)
++    graphics::NotificationRenderer::resetBanner();
++    graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::CHANNEL, 0, 0);
++    KidlockTestShim::setCurrentFrame(*testScreen, 1);
++    KidlockTestShim::injectInput(*testScreen, &selEv);
++    saveFrameWithBanner(dir, "05_message_action_menu.pbm", graphics::MessageRenderer::drawTextMessageFrame);
++
++    // 6. Reply from DM thread -> forced "Send to #Family"
++    graphics::NotificationRenderer::resetBanner();
++    graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::DIRECT, -1, 0x22222222);
++    graphics::menuHandler::replyMenu();
++    saveFrameWithBanner(dir, "06_reply_from_dm_forced_ch0.pbm", graphics::MessageRenderer::drawTextMessageFrame);
++
++    // 7. Quick-send screen (To: #Family, [-- Free Text --] at top, NO [Select Destination]!)
++    graphics::NotificationRenderer::resetBanner();
++    testCanned->LaunchWithDestination(NODENUM_BROADCAST, 0);
++    {
++        char path[256];
++        snprintf(path, sizeof(path), "%s/07_quick_send_ch0.pbm", dir);
++        mockDisp->clear();
++        KidlockTestShim::callDrawFrame(*testCanned, mockDisp, mockUi->getUiState());
++        mockDisp->dumpPBM(path);
++    }
++
++    // 8. Free Text virtual keyboard (To: #Family)
++    KidlockTestShim::callHandleInput(*testCanned, &selEv);
++    saveFrameWithBanner(dir, "08_freetext_keyboard_ch0.pbm", nullptr);
++}
++
++void setup()
++{
++    initializeTestEnvironment();
++    initSingletonsOnce();
++    UNITY_BEGIN();
++    RUN_TEST(test_all_info_screens_visible_by_default);
++    RUN_TEST(test_locked_vs_allowed_frames);
++    RUN_TEST(test_live_select_event_on_every_locked_frame_shows_settings_locked);
++    RUN_TEST(test_live_home_up_key_launches_channel_0_quick_send);
++    RUN_TEST(test_canned_messages_removes_select_destination_and_keeps_freetext);
++    RUN_TEST(test_canned_messages_empty_config_is_safe);
++    RUN_TEST(test_destination_selection_and_tab_are_blocked);
++    RUN_TEST(test_all_launch_paths_clamp_to_channel_0_broadcast);
++    RUN_TEST(test_send_text_forces_channel_0_broadcast_even_for_dm_peer_with_key);
++    RUN_TEST(test_message_response_menu_omits_mute_and_delete);
++    RUN_TEST(test_reply_menu_from_dm_thread_still_targets_channel_0);
++    RUN_TEST(test_home_menu_keeps_temp_mute_sleep_and_send_position);
++    RUN_TEST(test_system_commands_blocks_shutdown_gps_bt_reboot_and_factory_reset);
++    RUN_TEST(test_rapid_button_mash_during_settings_locked_banner_never_mutates);
++    RUN_TEST(test_canned_list_up_down_wrap_around_without_select_destination);
++    RUN_TEST(test_end_to_end_freetext_osk_keyboard_sends_to_channel_0);
++    RUN_TEST(test_freetext_osk_cancel_recovers_cleanly_with_zero_packets);
++    RUN_TEST(test_exit_and_cancel_recovery_plus_oob_selector_guard);
++    RUN_TEST(test_empty_messages_frame_select_opens_trimmed_menu_to_ch0);
++    RUN_TEST(test_home_temporarily_mute_toggles_ram_only_not_channel_mute);
++    RUN_TEST(test_adversarial_preset_named_select_destination_and_unnamed_ch0);
++    RUN_TEST(test_firmware_version_has_kidlock_tag_and_fits_protobuf_and_ios_parser);
++
++    const char *dumpDir = getenv("KIDLOCK_DUMP_SCREENSHOTS");
++    if (dumpDir && dumpDir[0]) {
++        captureAllScreenshots(dumpDir);
++    }
++    exit(UNITY_END());
++}
++
++void loop() {}
++
++#else
++
++void setUp(void) {}
++void tearDown(void) {}
++
++void setup()
++{
++    initializeTestEnvironment();
++    UNITY_BEGIN();
++    TEST_IGNORE_MESSAGE("MUZI_KIDLOCK or HAS_SCREEN not enabled");
++    exit(UNITY_END());
++}
++
++void loop() {}
++
++#endif

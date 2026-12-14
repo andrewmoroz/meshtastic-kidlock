@@ -1,0 +1,10 @@
+# Local build artifacts (binaries are published on GitHub Releases)
+out/*.uf2
+out/*.zip
+out/*.elf
+out/*.hex
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.tmp

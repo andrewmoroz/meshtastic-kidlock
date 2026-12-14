@@ -1,0 +1,44 @@
+{
+  "version": "2.7.26.kidlock",
+  "build_epoch": 1797231600,
+  "platformioTarget": "muzi-base",
+  "mcu": "nrf52840",
+  "repo": "meshtastic/firmware",
+  "files": [
+    {
+      "name": "firmware-muzi-base-2.7.26.kidlock.elf",
+      "md5": "297b7395823379f16b9405e69bdfa0b4",
+      "bytes": 1424396
+    },
+    {
+      "name": "firmware-muzi-base-2.7.26.kidlock.hex",
+      "md5": "c4cd69a7bcf3a473ec0ca87f2545ea4c",
+      "bytes": 2087875
+    },
+    {
+      "name": "firmware-muzi-base-2.7.26.kidlock.uf2",
+      "md5": "4f83c077d605b7507f103702bc3be330",
+      "bytes": 1484800
+    },
+    {
+      "name": "firmware-muzi-base-2.7.26.kidlock-ota.zip",
+      "md5": "188b9c7c886e0f4f88afcce3346cb4b4",
+      "bytes": 743216
+    }
+  ],
+  "has_mui": false,
+  "has_inkhud": false,
+  "hwModel": 93,
+  "hwModelSlug": "MUZI_BASE",
+  "architecture": "nrf52840",
+  "activelySupported": true,
+  "displayName": "muzi BASE",
+  "supportLevel": 1,
+  "images": [
+    "muzi_base.svg"
+  ],
+  "tags": [
+    "muzi"
+  ],
+  "requiresDfu": true
+}
