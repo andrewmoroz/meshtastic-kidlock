@@ -13,6 +13,7 @@ REPO="${MESHTASTIC_REPO:-$HOME/src/meshtastic-kidlock/firmware}"
 PATCH_PATH="${MESHTASTIC_PATCH:-$SCRIPT_DIR/patches/meshtastic-kidlock-v2.7.26.patch}"
 OUT_DIR="${MESHTASTIC_OUT:-$SCRIPT_DIR/out}"
 BOARDS_CSV=""
+BOARDS_EXPLICIT=0
 SKIP_SIM=0
 CHECK_ONLY=0
 LIST_BOARDS=0
@@ -47,6 +48,11 @@ while [ "$#" -gt 0 ]; do
     --board)
       shift
       [ "$#" -gt 0 ] || { echo "Error: --board requires an argument" >&2; exit 2; }
+      BOARDS_EXPLICIT=1
+      if [ -z "$(echo "$1" | tr -d '[:space:],')" ]; then
+        echo "Error: --board requires a non-empty board name" >&2
+        exit 2
+      fi
       if [ -z "$BOARDS_CSV" ]; then
         BOARDS_CSV="$1"
       else
@@ -105,7 +111,7 @@ if [ "$LIST_BOARDS" = "1" ]; then
   exit 0
 fi
 
-if [ -z "$BOARDS_CSV" ]; then
+if [ "$BOARDS_EXPLICIT" = "0" ]; then
   BOARDS_CSV="muzi-base"
 fi
 
@@ -244,7 +250,7 @@ while queue:
 if re.search(r"-D\s*HAS_TFT\s*=\s*1\b", combined_sec) or re.search(r"#define\s+HAS_TFT\s+1\b", vh_txt):
     sys.stderr.write(f"Error: '{board}' uses MUI/HAS_TFT=1, which is unsupported by MESHTASTIC_KIDLOCK (fail-closed).\n")
     sys.exit(1)
-if "MESHTASTIC_INCLUDE_NICHE_GRAPHICS" in combined_sec:
+if "MESHTASTIC_INCLUDE_NICHE_GRAPHICS" in combined_sec or "${inkhud." in combined_sec:
     sys.stderr.write(f"Error: '{board}' uses InkHUD/nicheGraphics, which is unsupported by MESHTASTIC_KIDLOCK (fail-closed).\n")
     sys.exit(1)
 
