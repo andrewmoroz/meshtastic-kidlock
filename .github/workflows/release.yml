@@ -213,25 +213,25 @@ jobs:
           * On-device OLED/E-Ink/TFT \`System\` screen: **\`Ver: ${SHORT_VER}-kidlock\`**.
 
           ### Included Prebuilt Boards (11 Targets)
-          * **nRF52840 (UF2 + OTA ZIP):** \`muzi-base\`, \`rak4631\`, \`t-echo\` (BaseUI E-Ink), \`seeed_wio_tracker_L1\`, \`heltec-mesh-node-t114\`, \`tracker-t1000-e\` (headless button lock)
+          * **nRF52840 (UF2 + OTA ZIP):** \`muzi-base\`, \`rak4631\`, \`t-echo\` (BaseUI E-Ink), \`seeed_wio_tracker_L1\`, \`heltec-mesh-node-t114\`, \`tracker-t1000-e\` (headless — button lock only)
           * **ESP32-S3 / ESP32 (\`.factory.bin\` + \`.bin\` + \`littlefs\`):** \`heltec-v3\`, \`tbeam\`, \`t-deck\` (BaseUI QWERTY), \`heltec-wireless-tracker\`
           * **RP2040 (UF2):** \`pico\`
 
-          > **Hardware Testing Status:** Physically tested on **`muzi-base`** (Muzi Works SuperBase). The other 10 targets are compile-, ELF-disassembly-, and simulator-verified — community hardware reports are welcome.
+          > **Hardware Testing Status:** Physically tested on **\`muzi-base\`** (Muzi Works SuperBase). The other 10 targets are compile-, ELF-disassembly-, and simulator-verified — community hardware reports are welcome.
 
           > **Note:** Pair this firmware with [Two-Layer Lock](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/main/docs/TWO_LAYER_LOCK.md) (Fixed Bluetooth PIN or Managed Mode + Admin Key) so unauthorized phones cannot pair over Bluetooth.
 
           ### Key Behavior
-          * All BaseUI info screens remain visible and browsable; pressing **Select** on config screens flashes \`Settings locked\`.
-          * Unreachable settings-menu code paths are compiled out and dead-code eliminated by the linker (saving ~51.7 KB flash on nRF52840).
-          * On-device sending (Presets, virtual OSK, and T-Deck physical QWERTY) is strictly locked to **Channel 0** (broadcast, non-PKI).
-          * Button-triggered shutdown, factory reset, GPS toggle, Bluetooth toggle, reboot, and brightness hotkeys are disabled across \`InputBroker\`, \`SystemCommandsModule\`, and \`ExpressLRSFiveWay\` (power off switchless boards via the Meshtastic app/CLI).
+          * All BaseUI information screens remain visible and browsable; pressing **Select** on config screens flashes \`Settings locked\`.
+          * Unreachable settings-menu code paths are compiled out and dead-code eliminated by the linker (saving ~51.7 KB of flash on nRF52840).
+          * On-device sending (Presets, virtual on-screen keyboard, and T-Deck physical QWERTY) is strictly locked to **Channel 0** (broadcast, non-PKI).
+          * Button and keyboard shortcuts for shutdown, factory reset, GPS toggle, Bluetooth toggle, reboot, and brightness are disabled (power off switchless boards via the Meshtastic app or CLI).
           * **Bluetooth & USB (\`AdminModule\` / \`PhoneAPI\`) remain 100% stock.**
-          * All binaries are compiled with \`-ffile-prefix-map=\$HOME=/build\` and verified for zero local path leaks, dead-code purge, and valid ELF/flash markers.
+          * All binaries are compiled with \`-ffile-prefix-map=\$HOME=/build\` and verified for zero builder path leaks, stripped settings-menu strings, and valid ELF/flash markers.
 
           ### Flashing Quick Reference
           * **nRF52840 / RP2040 (\`.uf2\`):** Double-click **Reset** to mount the USB drive. On macOS use \`cp -X ~/Downloads/<file>.uf2 /Volumes/<DRIVE>/\` (avoids Finder \`Error -36\`).
-          * **ESP32 / ESP32-S3 (\`.factory.bin\` / \`.bin\`):** Flash via [flasher.meshtastic.org](https://flasher.meshtastic.org/) custom firmware upload or \`esptool.py\`.
+          * **ESP32 / ESP32-S3 (\`.factory.bin\` / \`.bin\`):** Flash using the custom firmware upload option at [flasher.meshtastic.org](https://flasher.meshtastic.org/) or \`esptool.py\`.
 
           ### SHA-256 Checksums
           \`\`\`text

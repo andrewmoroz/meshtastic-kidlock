@@ -11,14 +11,14 @@
 
 ## Security Coverage at a Glance
 
-| Threat / Action | Layer 1 Only (`MESHTASTIC_KIDLOCK`) | Layer 1 + Layer 2A (Fixed BLE PIN) | Layer 1 + Layer 2B (Managed Mode + Admin Key) |
+| Threat / Action | Layer 1 Only (`MESHTASTIC_KIDLOCK`) | Layer 1 + Option 2A (Fixed BLE PIN) | Layer 1 + Option 2B (Managed Mode + Admin Key) |
 | --- | --- | --- | --- |
 | Change LoRa preset / region / channel on device | **Blocked** (`Settings locked`) | **Blocked** | **Blocked** |
 | Mute channel / delete messages on device | **Blocked** (compiled out) | **Blocked** | **Blocked** |
 | Send to secondary channels or DMs on device | **Blocked** (clamped to Ch 0) | **Blocked** | **Blocked** |
-| Hold button 4–5s to power off / factory reset | **Blocked** | **Blocked** | **Blocked** |
+| Hold button 4–5 seconds to power off / factory reset | **Blocked** | **Blocked** | **Blocked** |
 | Pair an unauthorized phone over Bluetooth | Allowed if screen PIN is read | **Blocked** (secret 6-digit PIN) | **Blocked** (local admin rejected; BLE optional) |
-| Edit settings over USB-C (`meshtastic` CLI / Web) | Allowed | Allowed | **Blocked** (`is_managed` ignores `mp.from == 0`) |
+| Edit settings over USB-C (`meshtastic` CLI / Web) | Allowed | Allowed | **Blocked** (`is_managed` ignores local USB/BLE admin, `mp.from == 0`) |
 | Parent edits canned messages / channels | Easy via BLE or USB | Easy via BLE (with PIN) or USB | Over LoRa via parent's PKI Admin Key |
 | Physical hardware switches / USB bootloader reset | Not software-lockable | Not software-lockable | Not software-lockable |
 
@@ -101,10 +101,12 @@ Standard firmware updates (`.uf2` drag-and-drop or OTA) **preserve NVS / LittleF
 
 1. **Back up your Channel 0 QR/URL** before locking the node (so re-provisioning takes 10 seconds).
 2. **Erase flash / NVS completely:**
-   * **nRF52840 boards (`muzi-base`, `rak4631`, `t-echo`, `seeed_wio_tracker_L1`, `heltec-mesh-node-t114`):**
-     Double-click **Reset** to mount the USB bootloader drive, copy the official Meshtastic **nRF52 Factory Erase `.uf2`** from [flasher.meshtastic.org](https://flasher.meshtastic.org/) (use `cp -X` on macOS), wait for the erase to complete, then double-click **Reset** again and flash either `MESHTASTIC_KIDLOCK` or stock Meshtastic firmware.
-   * **ESP32 / ESP32-S3 boards (`heltec-v3`, `tbeam`, `t-deck`):**
+   * **nRF52840 boards (`muzi-base`, `rak4631`, `t-echo`, `seeed_wio_tracker_L1`, `heltec-mesh-node-t114`, `tracker-t1000-e`):**
+     Enter DFU bootloader mode (double-click **Reset**, or double-click the button while connected via magnetic cable on the T1000-E) to mount the USB drive, copy the official Meshtastic **nRF52 Factory Erase `.uf2`** from [flasher.meshtastic.org](https://flasher.meshtastic.org/) (use `cp -X` on macOS), wait for the erase to complete, then re-enter bootloader mode and flash either `MESHTASTIC_KIDLOCK` or stock Meshtastic firmware.
+   * **ESP32 / ESP32-S3 boards (`heltec-v3`, `tbeam`, `t-deck`, `heltec-wireless-tracker`):**
      Use [flasher.meshtastic.org](https://flasher.meshtastic.org/) with **Full Erase and Install** enabled (or run `esptool.py erase_flash` followed by `device-install.sh`).
+   * **RP2040 boards (`pico`):**
+     Hold `BOOTSEL` while connecting USB to mount `RPI-RP2`, copy the official Raspberry Pi `flash_nuke.uf2` (or use the erase option at [flasher.meshtastic.org](https://flasher.meshtastic.org/)), wait for it to remount, and flash your target `.uf2`.
 3. Re-import your saved Channel 0 QR/URL and canned message presets.
 
 ---
@@ -115,4 +117,4 @@ Software firmware locks cannot override physical board wiring:
 * **Switchless boards (power-off note):** Because `MESHTASTIC_KIDLOCK` disables button-triggered software shutdown everywhere, sealed or cased boards without a physical power switch (such as **T-Echo**, **SenseCAP T1000-E**, future **Mesh-Tracker X1**, or enclosed **Heltec V3 / RAK4631**) should be powered off from the parent's **Meshtastic app** or CLI (`meshtastic --shutdown` / remote `--dest !<id> --shutdown`).
 * **Hardware power / GPS switches:** For example, the Muzi Works SuperBase has a physical 3-position side slide switch (**Top** = ON + GPS ON, **Middle** = ON + GPS OFF, **Bottom** = OFF).
 * **Hardware bootloader entry:** Double-clicking the recessed Reset button on nRF52840/RP2040 boards (or holding `BOOT` while resetting on ESP32) enters the ROM/UF2 bootloader directly below firmware control.
-* **Removable power / antenna:** Unscrewing the SMA antenna while transmitting can damage the LoRa PA; remind kids to keep the antenna attached.
+* **Removable power / antenna:** Unscrewing the SMA antenna while transmitting can damage the LoRa power amplifier (PA); remind kids to keep the antenna attached.

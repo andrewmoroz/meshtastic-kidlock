@@ -11,9 +11,9 @@ Long term, the lowest-maintenance outcome for everyone (families, youth programs
 In upstream Meshtastic `v2.7.26.54e0d8d`:
 * `src/modules/AdminModule.cpp` (line 87) enforces `config.security.is_managed` against local Bluetooth/USB admin messages (`mp.from == 0`), logging `Ignore local admin payload because is_managed`.
 * **Gap:** None of the on-device BaseUI menus (`src/graphics/Screen.cpp`, `src/graphics/draw/MenuHandler.cpp`), button/joystick bindings (`src/input/InputBroker.cpp`, `src/input/ExpressLRSFiveWay.cpp`), or hardware system shortcuts (`src/modules/SystemCommandsModule.cpp`) check `config.security.is_managed`.
-* As a result, a node marked **Managed** (`is_managed = true`) blocks config changes from a locally connected phone or USB cable, **yet still lets anyone holding the radio change LoRa region/preset, toggle Bluetooth, mute channels, delete messages, or trigger shutdown/factory reset using the physical buttons!**
+* As a result, a node marked **Managed** (`is_managed = true`) blocks config changes from a locally connected phone or USB cable, **yet still lets anyone holding the radio change LoRa region/preset, toggle Bluetooth, mute channels, delete messages, or trigger shutdown/factory reset using the physical buttons.**
 
-An upstream search of `meshtastic/firmware` issues and PRs confirmed there is currently no open PR addressing BaseUI enforcement for `is_managed` or on-device read-only/kiosk mode.
+As of Meshtastic `v2.7.26`, no open upstream PR in `meshtastic/firmware` addresses BaseUI enforcement for `is_managed` or on-device read-only/kiosk mode.
 
 ---
 
@@ -22,12 +22,12 @@ An upstream search of `meshtastic/firmware` issues and PRs confirmed there is cu
 Submitting one monolithic "kid-lock" PR with custom version suffixes is unlikely to be merged upstream. Splitting the work into two focused, idiomatic PRs dramatically increases acceptance odds:
 
 ### Upstream PR #1 — Enforce `is_managed` on BaseUI Settings Menus & Destructive Hardware Inputs
-* **Scope:** Security-parity fix requiring **zero protobuf changes** (`meshtastic/protobufs` untouched!).
+* **Scope:** Security-parity fix requiring **zero protobuf changes** (`meshtastic/protobufs` untouched).
 * **Behavior when `config.security.is_managed` is `true`** (or when compiled with an opt-in build flag):
-  1. `Screen::handleInputEvent()` intercepts `INPUT_BROKER_SELECT` on settings/config-mutating frames (`System`, `LoRa`, `Position/GPS`, `Clock`, `Node Lists`, `Position Lists`, `WiFi`, `Favorites`) and displays `"Settings locked"` (2s) while keeping all read-only browsing and scrolling intact.
+  1. `Screen::handleInputEvent()` intercepts `INPUT_BROKER_SELECT` on settings/config-mutating frames (`System`, `LoRa`, `Position/GPS`, `Clock`, `Node Lists`, `Position Lists`, `WiFi`, `Favorites`) and displays `"Settings locked"` (2 seconds) while keeping all read-only browsing and scrolling intact.
   2. `Screen::runOnce()` suppresses the unset-region onboarding picker when managed/locked.
-  3. `MenuHandler::messageResponseMenu()` omits persistent `Mute Channel` and destructive `Delete` actions (keeping `Back`, `Reply`, `View Chats`), and `MenuHandler::homeBaseMenu()` keeps `Temporarily Mute` (RAM-only), `Sleep Screen` / RAM-only E-Ink backlight, and `Send Position`.
-  4. `SystemCommandsModule::handleInputEvent()` ignores destructive/config-mutating hardware-input shortcuts (`INPUT_BROKER_SHUTDOWN`, `INPUT_BROKER_FACTORY_RST`, `INPUT_BROKER_GPS_TOGGLE`, `INPUT_BROKER_MSG_BLUETOOTH_TOGGLE`, `INPUT_BROKER_MSG_REBOOT`, `INPUT_BROKER_MSG_BRIGHTNESS_UP/DOWN`).
+  3. `MenuHandler::handleMenuSwitch()` restricts menu dispatch to the safe allowlist, `MenuHandler::messageResponseMenu()` omits persistent `Mute Channel` and destructive `Delete` actions (keeping `Back`, `Reply`, `View Chats`), and `MenuHandler::homeBaseMenu()` keeps `Temporarily Mute` (RAM-only), `Sleep Screen` / RAM-only E-Ink backlight, and `Send Position`.
+  4. `SystemCommandsModule::handleInputEvent()` and `ExpressLRSFiveWay` ignore destructive/config-mutating hardware-input shortcuts (`INPUT_BROKER_SHUTDOWN`, `INPUT_BROKER_FACTORY_RST`, `INPUT_BROKER_GPS_TOGGLE`, `INPUT_BROKER_MSG_BLUETOOTH_TOGGLE`, `INPUT_BROKER_MSG_REBOOT`, `INPUT_BROKER_MSG_BRIGHTNESS_UP/DOWN`).
 * **Why maintainers will welcome PR #1:** Closes an actual security-model gap in `config.security.is_managed` with small, testable diffs, zero flash bloat on headless nodes, and full Unity test coverage (`test/test_kidlock/` renamed to e.g. `test/test_managed_ui/`).
 
 ### Upstream PR #2 — Optional Primary-Channel Send Lock (Follow-Up)
@@ -46,7 +46,7 @@ Submitting one monolithic "kid-lock" PR with custom version suffixes is unlikely
 | `src/graphics/draw/MenuHandler.cpp` | **PR #1** (mute/delete/E-Ink) & **PR #2** (`replyMenu` ch0) | Split cleanly along menu vs. reply-target lines. |
 | `src/input/InputBroker.cpp`, `src/input/ExpressLRSFiveWay.cpp` | **PR #1** | Check `config.security.is_managed` dynamically in `SystemCommandsModule` and `ExpressLRSFiveWay` (since `InputBroker::Init()` runs at boot before remote admin could toggle `is_managed`). |
 | `src/modules/SystemCommandsModule.cpp` | **PR #1** | Runtime check on `config.security.is_managed` handles boot-time AND live remote toggles cleanly. |
-| `src/modules/CannedMessageModule.h`, `src/modules/CannedMessageModule.cpp` | **PR #2** | Primary-channel send clamp + OOB guard on `currentMessageIndex` (the OOB guard is independently worth upstreaming as a bugfix!). |
+| `src/modules/CannedMessageModule.h`, `src/modules/CannedMessageModule.cpp` | **PR #2** | Primary-channel send clamp + OOB guard on `currentMessageIndex` (the OOB guard is independently worth upstreaming as a bugfix). |
 | `src/configuration.h` | **Downstream / PR #1** | Keep fail-closed guards if compiled as a compile-time flag; if runtime `is_managed`, also add InkHUD/MUI parity checks before closing the upstream issue. |
 | `bin/readprops.py`, `src/graphics/draw/DebugRenderer.cpp` | **Downstream only** | Custom `.kidlock` version suffix for unofficial builds (not needed once merged into official Meshtastic releases). |
 | `test/test_kidlock/test_main.cpp` | **PR #1 & PR #2** | Adapt to upstream Unity test conventions (`test_managed_ui` / `test_canned_lock`); passes all upstream `pio test -e native` CI checks. |
@@ -55,7 +55,7 @@ Submitting one monolithic "kid-lock" PR with custom version suffixes is unlikely
 
 ## Automated Upstream Compatibility Tracking
 
-This repo includes [`.github/workflows/upstream-check.yml`](../.github/workflows/upstream-check.yml), which:
+This repository includes [`.github/workflows/upstream-check.yml`](../.github/workflows/upstream-check.yml), which:
 1. Runs every Monday (and on manual **Run workflow** dispatch).
 2. Queries the latest stable release tag of `meshtastic/firmware` via the GitHub API.
 3. Clones that tag shallowly and runs `git apply --check patches/meshtastic-kidlock-v2.7.26.patch`.
