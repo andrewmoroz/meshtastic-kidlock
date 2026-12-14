@@ -1,0 +1,165 @@
+name: CI — Native Tests & 11-Board Build Matrix
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  MESHTASTIC_TAG: v2.7.26.54e0d8d
+
+jobs:
+  native-tests:
+    name: Native Tests, Fail-Closed Guards & Stock Dual-Compile
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Cache PlatformIO packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.platformio
+          key: pio-native-${{ env.MESHTASTIC_TAG }}-${{ hashFiles('patches/*.patch') }}
+          restore-keys: |
+            pio-native-${{ env.MESHTASTIC_TAG }}-
+            pio-native-
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libbluetooth-dev libgpiod-dev libyaml-cpp-dev openssl libssl-dev \
+            libulfius-dev liborcania-dev libusb-1.0-0-dev libi2c-dev libuv1-dev
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Verify build.sh syntax (Bash)
+        run: |
+          bash -n build.sh
+          bash ./build.sh --list-boards
+
+      - name: Clone Meshtastic tag and apply patch
+        run: |
+          mkdir -p "$HOME/src/meshtastic-kidlock"
+          git clone --depth 1 --branch "$MESHTASTIC_TAG" --recurse-submodules --shallow-submodules \
+            https://github.com/meshtastic/firmware.git "$HOME/src/meshtastic-kidlock/firmware"
+          cd "$HOME/src/meshtastic-kidlock/firmware"
+          git apply --check "$GITHUB_WORKSPACE/patches/meshtastic-kidlock-v2.7.26.patch"
+          git apply "$GITHUB_WORKSPACE/patches/meshtastic-kidlock-v2.7.26.patch"
+
+      - name: Run full native test suite (test_kidlock + 13 upstream suites)
+        run: |
+          cd "$HOME/src/meshtastic-kidlock/firmware"
+          # Match upstream test_native.yml: prevent per-second BUILD_EPOCH cache invalidation
+          sed -i 's/-DBUILD_EPOCH=$UNIX_TIME/#-DBUILD_EPOCH=$UNIX_TIME/' platformio.ini
+          PLATFORMIO_BUILD_FLAGS="-D MESHTASTIC_KIDLOCK" pio test -e native -f test_kidlock -v
+          PLATFORMIO_BUILD_FLAGS="-D MUZI_KIDLOCK" pio test -e native -f test_kidlock
+          PLATFORMIO_BUILD_FLAGS="-D MESHTASTIC_KIDLOCK" pio test -e native --ignore test_serial
+
+      - name: Verify fail-closed compile errors on unsupported InkHUD & MUI targets
+        run: |
+          cd "$HOME/src/meshtastic-kidlock/firmware"
+          git checkout -- platformio.ini
+          for bad_env in t-echo-inkhud t-deck-tft; do
+            echo "=== Testing fail-closed guard on $bad_env ==="
+            set +e
+            PLATFORMIO_BUILD_DIR="/tmp/pio-failclosed" \
+            PLATFORMIO_BUILD_FLAGS="-D MESHTASTIC_KIDLOCK" \
+              pio run -e "$bad_env" > "/tmp/fail-${bad_env}.log" 2>&1
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then
+              echo "ERROR: $bad_env compiled unexpectedly under MESHTASTIC_KIDLOCK!"
+              exit 1
+            fi
+            grep -m 1 "MESHTASTIC_KIDLOCK currently supports BaseUI screens only" "/tmp/fail-${bad_env}.log"
+          done
+          rm -rf /tmp/pio-failclosed /tmp/fail-*.log
+
+      - name: Verify stock unflagged muzi-base dual-compile
+        run: |
+          cd "$HOME/src/meshtastic-kidlock/firmware"
+          PLATFORMIO_BUILD_DIR="/tmp/pio-stock" pio run -e muzi-base
+          python3 - <<'PYEOF'
+          import glob
+          elfs = glob.glob("/tmp/pio-stock/muzi-base/firmware-muzi-base-*.elf")
+          assert len(elfs) == 1, f"Expected 1 stock ELF, got {elfs}"
+          blob = open(elfs[0], "rb").read()
+          assert b"2.7.26.54e0d8d\x00" in blob, "Missing stock version"
+          assert b"2.7.26.kidlock\x00" not in blob, "Unexpected kidlock tag in stock ELF"
+          assert b"[Select Destination]\x00" in blob, "Missing stock Select Destination"
+          assert b"Settings locked\x00" not in blob, "Unexpected Settings locked in stock ELF"
+          print("STOCK_DUAL_COMPILE_VERIFIED_OK")
+          PYEOF
+          rm -rf /tmp/pio-stock
+
+  build-matrix:
+    name: Build (${{ matrix.board }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        board:
+          - muzi-base
+          - rak4631
+          - t-echo
+          - seeed_wio_tracker_L1
+          - heltec-mesh-node-t114
+          - tracker-t1000-e
+          - heltec-v3
+          - tbeam
+          - t-deck
+          - heltec-wireless-tracker
+          - pico
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Cache PlatformIO packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.platformio
+          key: pio-${{ matrix.board }}-${{ env.MESHTASTIC_TAG }}
+          restore-keys: |
+            pio-${{ matrix.board }}-
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Build & verify ${{ matrix.board }}
+        env:
+          BOARD: ${{ matrix.board }}
+        run: |
+          bash ./build.sh \
+            --board "$BOARD" \
+            --tag "$MESHTASTIC_TAG" \
+            --skip-sim \
+            --out "$GITHUB_WORKSPACE/out"
+          rm -f "$GITHUB_WORKSPACE/out"/*.elf
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: firmware-${{ matrix.board }}
+          path: out/
+          retention-days: 7

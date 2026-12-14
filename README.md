@@ -1,73 +1,130 @@
-# Muzi Works SuperBase — Kid-Locked Meshtastic (`v2.7.26-kidlock` / `MUZI_KIDLOCK`)
+# Meshtastic Kid-Lock (`MESHTASTIC_KIDLOCK`)
 
-Unofficial custom Meshtastic build based on upstream **`v2.7.26.54e0d8d`** for the **Muzi Works SuperBase** (`muzi-base`, nRF52840, SX1262/LR1121) compiled with `-D MUZI_KIDLOCK`.
+Unofficial, board-agnostic kid-locked / read-only kiosk build of [Meshtastic Firmware](https://github.com/meshtastic/firmware) pinned to upstream **`v2.7.26.54e0d8d`** (`-D MESHTASTIC_KIDLOCK`).
 
-This build tags its firmware version as **`2.7.26.kidlock`** (fitting Meshtastic's 17-character protobuf limit and iOS/Android version parser) and displays **`Ver: 2.7.26-kidlock`** on the OLED `System` screen so it is immediately distinguishable from stock firmware.
+Builds tag their firmware version as **`2.7.26.kidlock`** (fitting Meshtastic's 17-character protobuf limit and iOS/Android version parsers) and display **`Ver: 2.7.26-kidlock`** on the on-device `System` screen so locked radios are immediately distinguishable from stock firmware.
 
-![Overview of all 8 kid-locked SuperBase 128x128 OLED screens](docs/screens/overview_grid.png)
+![Overview of all 8 kid-locked 128x128 BaseUI OLED screens](docs/screens/overview_grid.png)
 
 ## What This Build Does
 
-* **All information screens remain visible and browsable** (`Home`, `Messages`, `Clock`, `Position/GPS`, `LoRa`, `Node Lists`, `Position Lists`, `Favorites`, `System`), with normal Left/Right frame cycling and Up/Down scrolling.
+* **All BaseUI information screens remain visible and browsable** (`Home`, `Messages`, `Clock`, `Position/GPS`, `LoRa`, `Node Lists`, `Position Lists`, `Favorites`, `System`), with normal Left/Right frame cycling and Up/Down scrolling.
 * **No settings changes possible from the device:**
-  * Pressing **Select** on `LoRa`, `System`, `Position`, `Clock`, `Node Lists`, `Position Lists`, `WiFi`, or `Favorites` flashes `"Settings locked"` (2s) with no menu.
-  * **Home** keeps only `Back`, `Temporarily Mute`/`Unmute` (RAM-only), `Sleep Screen`, and `Send Position`/`Send Node Info`.
-  * **Messages** keeps only `Back`, `Reply`, and `View Chats` (read-only); `Mute Channel` (flash-persisted) and `Delete` are removed.
-  * Top-left **Cancel** button short-press still acts as Back / Sleep Screen; **4-second software shutdown is disabled** (both in `InputBroker` and in `SystemCommandsModule`, which also blocks hardware-input GPS toggle, Bluetooth toggle, reboot, factory reset, and brightness writes).
-* **On-device sending locked strictly to Channel 0 (`#Family` or your primary channel):**
-  * Both **Preset Canned Messages** and the **on-screen Free Text keyboard** work.
-  * `[Select Destination]` is compiled out, `Tab` switching is blocked, destination-selection state self-heals to `ACTIVE`, and all launch/reply/send paths hard-clamp to `(NODENUM_BROADCAST, channel=0, pki=false)`.
-* **Bluetooth & USB stay 100% stock:** `AdminModule`, `PhoneAPI`, and BLE are completely untouched so you can change presets, channels, favorites, and canned messages anytime from the Meshtastic phone app.
+  * Pressing **Select** on `LoRa`, `System`, `Position`, `Clock`, `Node Lists`, `Position Lists`, `WiFi`, or `Favorites` flashes **`Settings locked`** (2s) with no menu.
+  * **Home** keeps only `Back`, `Temporarily Mute`/`Unmute` (RAM-only), `Sleep Screen` (or RAM-only `Toggle Backlight` on E-Ink boards like `t-echo` without flash writes), and `Send Position`/`Send Node Info`.
+  * **Messages** keeps only `Back`, `Reply`, and `View Chats` (read-only); flash-persisted `Mute Channel` and destructive `Delete` are compiled out.
+  * **Hardware button lockdown across boards:** Disables software shutdown, factory reset, and triple-click GPS-off on `CANCEL_BUTTON_PIN` (SuperBase, Wio Tracker L1) and `BUTTON_PIN` (Heltec V3, T-Beam, RAK4631, T-Echo, T1000-E), plus blocks `SHUTDOWN`, `FACTORY_RST`, `GPS_TOGGLE`, `BLUETOOTH_TOGGLE`, `REBOOT`, and `BRIGHTNESS` shortcuts in `SystemCommandsModule` (including from physical keyboards like T-Deck / CardKB). *On switchless boards (T-Echo, T1000-E, cased Heltec V3), power off via the Meshtastic phone app or CLI.*
+* **On-device sending locked strictly to Channel 0 (Primary Channel):**
+  * Works with **Preset Canned Messages**, **virtual on-screen QWERTY keyboard** (on `USE_VIRTUAL_KEYBOARD` boards like SuperBase and T-Beam), and **physical QWERTY keyboards** (T-Deck BaseUI / CardKB).
+  * `[Select Destination]` is compiled out, `Tab` switching is blocked, destination-selection state self-heals to `ACTIVE`, and all launch, reply, direct-typing, and `sendText()` paths hard-clamp to `(NODENUM_BROADCAST, channel=0, pki=false)`.
+* **Fail-closed on unsupported UI stacks:** Compiling with `-D MESHTASTIC_KIDLOCK` aborts with a compile-time `#error` on MUI touchscreens (`HAS_TFT=1`, e.g., `t-deck-tft`) and InkHUD (`MESHTASTIC_INCLUDE_NICHE_GRAPHICS`, e.g., `t-echo-inkhud`) so an unlocked UI can never be shipped silently.
+* **Bluetooth & USB stay 100% stock:** `AdminModule`, `PhoneAPI`, and BLE are untouched so parents can administer presets, channels, and favorites from the Meshtastic app.
+  * 👉 **Recommended:** Follow the **[Two-Layer Lock Setup Guide](docs/TWO_LAYER_LOCK.md)** to add a **Fixed Bluetooth PIN** (Tier 2A) or **Managed Mode + PKI Admin Key** (Tier 2B) so unauthorized phones cannot pair over Bluetooth.
 
-## Verification Summary
+---
 
-* **Upstream Meshtastic CI native suites (`pio test -e native` under `-D MUZI_KIDLOCK`):** `156 / 156` passed across all 13 runnable upstream suites (`test_serial` skipped on native by upstream).
-* **Official Meshtastic simulator integration suite (`meshtastic.test.testSimulator()`):** passed on live `meshtasticd -s`.
-* **Custom kid-lock & adversarial suite (`test_kidlock`):** `22 / 22` passed (live 128×128 button injection, rapid mashing during `"Settings locked"`, `UP`/`DOWN` wrap-around, end-to-end Free Text OSK send/cancel, OOB index guard, RAM-only Temp Mute, Channel-0 packet clamping, and protobuf/iOS version-tag validation).
-* **Hardware nRF52840 UF2 & ELF audit:** valid UF2 family `0xADA52840`, zero compiler warnings in patched files, both ELF and reassembled UF2 flash payloads verified for `2.7.26.kidlock` / locked markers, and dual-compiled cleanly both with and without `-D MUZI_KIDLOCK`.
+## Prebuilt Boards (GitHub Releases — 11 Targets)
 
-## Flashing Your SuperBase (~15 seconds)
+Every release automatically builds, verifies, and publishes checksummed firmware for **11 popular targets across 4 MCU families** (and `./build.sh --board <env>` supports *any* BaseUI or headless Meshtastic board):
 
-Download `firmware-muzi-base-2.7.26.kidlock.uf2` from the **Releases** page (or `out/` after a local build).
+| Board (`--board`) | MCU Arch | Display / Controls | Release Artifact(s) |
+| --- | --- | --- | --- |
+| `muzi-base` | nRF52840 | 128×128 OLED, trackball, Cancel pin, OSK | `.uf2`, `-ota.zip` |
+| `rak4631` | nRF52840 | WisBlock OLED BaseUI | `.uf2`, `-ota.zip`, `.hex` |
+| `t-echo` | nRF52840 | E-Ink BaseUI (RAM-only frontlight) | `.uf2`, `-ota.zip` |
+| `seeed_wio_tracker_L1` | nRF52840 | OLED + joystick, Cancel pin | `.uf2`, `-ota.zip` |
+| `heltec-mesh-node-t114` | nRF52840 | ST7789 TFT BaseUI | `.uf2`, `-ota.zip` |
+| `tracker-t1000-e` | nRF52840 | **Headless tracker** (blocks button shutdown & GPS-off; keeps double-click Ping) | `.uf2`, `-ota.zip` |
+| `heltec-v3` | ESP32-S3 | 128×64 OLED, single button | `.factory.bin`, `.bin`, `littlefs` |
+| `tbeam` | ESP32 | 128×64 OLED, GPS, OSK | `.factory.bin`, `.bin`, `littlefs` |
+| `t-deck` | ESP32-S3 | BaseUI ST7789 + physical QWERTY (Ch 0) + trackball | `.factory.bin`, `.bin`, `littlefs` |
+| `heltec-wireless-tracker` | ESP32-S3 | BaseUI ST7735 + GPS | `.factory.bin`, `.bin`, `littlefs` |
+| `pico` | RP2040 | RP2040 BaseUI | `.uf2` |
 
-1. **Back up first:** Screenshot or save your primary channel QR/URL in the Meshtastic app (UF2 updates normally preserve settings, but having a backup takes 5 seconds).
-2. Connect the SuperBase to your computer with a **USB-C data cable** (leave the side slide switch ON).
-3. **Double-click** the recessed **Reset** button next to the USB-C port. The blue LED will pulse and a USB drive named **`muzi-Base`** will mount.
-4. **Copy the `.uf2` file:**
+> **Note on Seeed SenseCAP Mesh-Tracker X1 (`seeed_mesh_tracker_X1`):** Added upstream in Meshtastic `v2.8.x` Alpha (not present in `v2.7.26` Beta). It uses the exact same headless `MESHTASTIC_EXCLUDE_SCREEN=1` + `BUTTON_PIN` architecture as `tracker-t1000-e`, and `build.sh` already handles headless verification automatically once `v2.8` graduates from Alpha.
+
+---
+
+## Flashing Instructions
+
+> **Back up first:** Screenshot or export your primary channel QR/URL in the Meshtastic app before flashing. Standard updates preserve settings, but a backup takes 5 seconds.
+
+### nRF52840 & RP2040 Boards (`.uf2` — SuperBase, RAK4631, T-Echo, Wio Tracker L1, T114, T1000-E, Pico)
+1. Download `firmware-<board>-2.7.26.kidlock.uf2` from the **Releases** page (verify against `SHA256SUMS.txt`).
+2. Connect via a **USB-C data cable** and enter DFU bootloader mode (**double-click Reset** on most boards; on T1000-E double-click the button while connected via magnetic cable) until the USB drive mounts (e.g., `muzi-Base`, `FTHR840BOOT`, `TECHOBOOT`, `RPI-RP2`).
+3. Copy the `.uf2` file onto the drive:
    * **macOS (recommended — avoids Finder `Error -36`):**
      ```bash
      ls /Volumes
      cp -X ~/Downloads/firmware-muzi-base-2.7.26.kidlock.uf2 /Volumes/muzi-Base/
      ```
-     *(macOS will show a normal "Disk Not Ejected Properly" banner when the SuperBase finishes flashing and reboots.)*
-   * **Windows:** Drag and drop `firmware-muzi-base-2.7.26.kidlock.uf2` onto the `muzi-Base` drive in Explorer.
-5. **Confirm on device:** Scroll to the **System** screen and verify it reads **`Ver: 2.7.26-kidlock`**, and pressing **Select** flashes **`Settings locked`**.
+     *(macOS shows a normal "Disk Not Ejected Properly" banner when the board finishes flashing and reboots.)*
+   * **Windows / Linux:** Copy `firmware-<board>-2.7.26.kidlock.uf2` onto the mounted USB drive.
+4. **Confirm on device:** Scroll to `System` and confirm **`Ver: 2.7.26-kidlock`** (and pressing **Select** flashes **`Settings locked`**).
 
-## Instant Rollback to Stock Meshtastic
+### ESP32 / ESP32-S3 Boards (`.factory.bin` / `.bin` — Heltec V3, T-Beam, T-Deck, Wireless Tracker)
+1. Download `firmware-<board>-2.7.26.kidlock.bin` (update, preserves config) or `.factory.bin` (fresh full install) from **Releases**.
+2. Open [flasher.meshtastic.org](https://flasher.meshtastic.org/) in Chrome/Edge, select your board, click the **custom firmware upload** icon, select the downloaded `.bin` / `.factory.bin`, and flash over USB-C — or use `esptool.py` / Meshtastic's `device-update.sh`.
 
-Double-click **Reset** to reopen the `muzi-Base` USB drive and copy the official stock `muzi BASE` `.uf2` from [flasher.meshtastic.org](https://flasher.meshtastic.org/) (use `cp -X` on macOS).
+### Instant Rollback to Stock Meshtastic
+Flash the official stock firmware for your board from [flasher.meshtastic.org](https://flasher.meshtastic.org/) (using `cp -X` on macOS for `.uf2` boards).
 
-## Rebuilding or Checking Integrity (Windows + WSL2 Ubuntu-24.04)
+---
 
-```powershell
-# Quick read-only check of patch + UF2/ELF/SHA-256
-.\build-superbase-kidlock.ps1 -CheckOnly
+## Building Locally (macOS, Linux, or Windows + WSL2)
 
-# Full rebuild + native simulation tests
-.\build-superbase-kidlock.ps1
+### macOS & Linux (`./build.sh` — Bash 3.2+ Compatible)
+```bash
+# List curated 11-board matrix
+./build.sh --list-boards
 
-# Rebuild UF2 only (skip native simulation tests)
-.\build-superbase-kidlock.ps1 -SkipSim
+# Build & run native simulation tests for SuperBase (default)
+./build.sh
+
+# Build any single board (skip native tests)
+./build.sh --board heltec-v3 --skip-sim
+
+# Build multiple boards in one run (or '--board all' for all 11)
+./build.sh --board muzi-base,t-echo,tracker-t1000-e,pico --skip-sim
+
+# Read-only audit of patch + existing artifacts in out/
+./build.sh --board muzi-base --check-only
 ```
 
-## Physical Hardware Caveat
+### Windows (PowerShell + WSL2 Ubuntu-24.04)
+```powershell
+# Build & verify SuperBase (default) or any board(s)
+.\build.ps1 -Board muzi-base
+.\build.ps1 -Board heltec-v3,t-echo -SkipSim
+.\build.ps1 -Board all -SkipSim
 
-Software cannot lock the SuperBase’s **3-position hardware side slide switch** (**Top** = ON + GPS ON, **Middle** = ON + GPS OFF, **Bottom** = OFF).
+# Read-only integrity audit
+.\build.ps1 -Board muzi-base -CheckOnly
+```
+*(Legacy `.\build-superbase-kidlock.ps1` remains as a thin alias calling `.\build.ps1 -Board muzi-base`.)*
+
+---
+
+## Verification & Automated CI
+
+* **Native Simulation & Upstream Suites (`.github/workflows/ci.yml`):** Runs `24 / 24` custom `test_kidlock` adversarial scenarios (under both `-D MESHTASTIC_KIDLOCK` and legacy `-D MUZI_KIDLOCK`), all 13 runnable upstream Meshtastic native suites (`156 / 156`, total **`180 / 180`**), fail-closed `#error` proofs on `t-echo-inkhud` and `t-deck-tft`, and stock unflagged `muzi-base` dual-compile.
+* **Multi-Board Binary Hygiene:** Every board is built with `-ffile-prefix-map=$HOME=/build` and checked on both ELF and flash payloads (reassembled UF2 payloads + OTA ZIP members, or ESP32 `.bin`/`.factory.bin`) for valid UF2 family IDs, version/lock markers, removed menu strings, and **zero** builder home-path leaks.
+* **Automated Releases (`.github/workflows/release.yml`):** Pushing a `v*-kidlock` tag (or dispatching manually) runs the native gate, builds all 11 boards in parallel, generates unified `SHA256SUMS.txt`, and publishes a GitHub Release.
+* **Upstream Compatibility & PR Tracking (`.github/workflows/upstream-check.yml` + [`docs/UPSTREAM_PR.md`](docs/UPSTREAM_PR.md)):** Checks weekly whether our patch applies cleanly to the latest stable `meshtastic/firmware` release and documents the upstream PR plan for `config.security.is_managed` BaseUI parity.
+
+---
+
+## Security & Physical Caveats
+
+* **Add Layer 2 (Bluetooth / Admin Lock):** See **[`docs/TWO_LAYER_LOCK.md`](docs/TWO_LAYER_LOCK.md)** to set a non-default Fixed Bluetooth PIN or `security.is_managed` + PKI `admin_key`.
+* **Physical Hardware Limits:** Software cannot lock physical power/GPS slide switches (e.g., SuperBase's 3-position side switch) or ROM/UF2 bootloader entry via physical Reset buttons.
+
+---
 
 ## License & Upstream Attribution
 
-This repository contains a derivative patch and build automation for [Meshtastic Firmware](https://github.com/meshtastic/firmware) pinned to upstream tag [`v2.7.26.54e0d8d`](https://github.com/meshtastic/firmware/tree/v2.7.26.54e0d8d).
+This repository contains a derivative patch set and build/CI automation for [Meshtastic Firmware](https://github.com/meshtastic/firmware) pinned to upstream tag [`v2.7.26.54e0d8d`](https://github.com/meshtastic/firmware/tree/v2.7.26.54e0d8d).
 
-In accordance with upstream Meshtastic licensing, this project and its release binaries are distributed under the **GNU General Public License v3.0 (GPL-3.0)** — see [`LICENSE`](LICENSE). Complete corresponding source modifications are provided in [`patches/muzi-kidlock-v2.7.26.patch`](patches/muzi-kidlock-v2.7.26.patch), along with the build script [`build-superbase-kidlock.ps1`](build-superbase-kidlock.ps1).
+In accordance with upstream Meshtastic licensing, this project and all release binaries are distributed under the **GNU General Public License v3.0 (GPL-3.0)** — see [`LICENSE`](LICENSE). Complete corresponding source modifications are provided in [`patches/meshtastic-kidlock-v2.7.26.patch`](patches/meshtastic-kidlock-v2.7.26.patch), along with the build scripts [`build.sh`](build.sh) and [`build.ps1`](build.ps1).
 
-*Disclaimer: This is an unofficial community modification and is not affiliated with, endorsed by, or supported by Meshtastic LLC or Muzi Works. Meshtastic® is a registered trademark of Meshtastic LLC.*
+*Disclaimer: This is an unofficial community modification and is not affiliated with, endorsed by, or supported by Meshtastic LLC, Muzi Works, Seeed Studio, Heltec, RAKwireless, or LilyGO. Meshtastic® is a registered trademark of Meshtastic LLC.*

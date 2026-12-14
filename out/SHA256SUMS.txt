@@ -1,2 +1,0 @@
-743b1b33c8432d21286833e3ca5248b531a6ce55d8a4386cad534612b20d5c52  firmware-muzi-base-2.7.26.kidlock.uf2
-99f37d987db09e827364bfe2cc55a4e608a09007b6ee071787e63cc80cdb9e8c  firmware-muzi-base-2.7.26.kidlock-ota.zip

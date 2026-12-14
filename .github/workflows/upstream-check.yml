@@ -1,0 +1,103 @@
+name: Upstream Meshtastic Compatibility Check
+
+on:
+  schedule:
+    # Weekly on Mondays at 14:00 UTC
+    - cron: "0 14 * * 1"
+  workflow_dispatch:
+    inputs:
+      target_tag:
+        description: "Optional specific meshtastic/firmware tag to test (blank = latest stable release)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  PINNED_TAG: v2.7.26.54e0d8d
+  PATCH_FILE: patches/meshtastic-kidlock-v2.7.26.patch
+
+jobs:
+  check-upstream:
+    name: Check Patch Against Latest Upstream Meshtastic
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Resolve latest upstream Meshtastic tag and test patch
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.target_tag }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            UPSTREAM_TAG="$INPUT_TAG"
+          else
+            UPSTREAM_TAG="$(gh api repos/meshtastic/firmware/releases/latest --jq '.tag_name')"
+          fi
+          echo "upstream_tag=$UPSTREAM_TAG" >> "$GITHUB_OUTPUT"
+          echo "Testing $PATCH_FILE against meshtastic/firmware @ $UPSTREAM_TAG (pinned: $PINNED_TAG)"
+
+          rm -rf /tmp/meshtastic-upstream
+          git clone --depth 1 --branch "$UPSTREAM_TAG" https://github.com/meshtastic/firmware.git /tmp/meshtastic-upstream
+
+          set +e
+          git -C /tmp/meshtastic-upstream apply --check "$GITHUB_WORKSPACE/$PATCH_FILE" > /tmp/apply.log 2>&1
+          RC=$?
+          set -e
+
+          if [ "$RC" -eq 0 ]; then
+            echo "status=clean" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Upstream Compatibility Check: CLEAN"
+              echo "- **Pinned tag:** \`$PINNED_TAG\`"
+              echo "- **Tested upstream tag:** \`$UPSTREAM_TAG\`"
+              echo "- **Result:** \`$PATCH_FILE\` applies cleanly with zero conflicts."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "status=drift" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Upstream Compatibility Check: DRIFT DETECTED"
+              echo "- **Pinned tag:** \`$PINNED_TAG\`"
+              echo "- **Tested upstream tag:** \`$UPSTREAM_TAG\`"
+              echo "- **Result:** Patch failed \`git apply --check\`."
+              echo ""
+              echo '```text'
+              head -n 80 /tmp/apply.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Open or update upstream-drift tracking issue on scheduled drift
+        if: steps.check.outputs.status == 'drift' && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_TAG: ${{ steps.check.outputs.upstream_tag }}
+        run: |
+          gh label create "upstream-drift" --color "D93F0B" --description "Patch rebase needed for newer meshtastic/firmware release" --force
+          TITLE="Upstream drift: rebase patch for meshtastic/firmware ${UPSTREAM_TAG}"
+          BODY="$(cat <<EOF
+          Automated weekly check detected that \`${PATCH_FILE}\` (pinned to \`${PINNED_TAG}\`) no longer applies cleanly to the latest upstream release **\`meshtastic/firmware\` \`${UPSTREAM_TAG}\`**.
+
+          ### \`git apply --check\` Output
+          \`\`\`text
+          $(head -n 80 /tmp/apply.log)
+          \`\`\`
+
+          ### Next Steps
+          See [\`docs/UPSTREAM_PR.md\`](docs/UPSTREAM_PR.md) for the rebase and verification commands:
+          \`\`\`bash
+          ./build.sh --tag ${UPSTREAM_TAG} --check-only
+          \`\`\`
+          EOF
+          )"
+          EXISTING="$(gh issue list --label "upstream-drift" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING" ]; then
+            gh issue edit "$EXISTING" --title "$TITLE" --body "$BODY"
+          else
+            gh issue create --title "$TITLE" --label "upstream-drift" --body "$BODY"
+          fi

@@ -1,8 +1,5 @@
-# Local build artifacts (binaries are published on GitHub Releases)
-out/*.uf2
-out/*.zip
-out/*.elf
-out/*.hex
+# Local build outputs (prebuilt binaries & checksums are published on GitHub Releases)
+out/
 
 # OS / editor artifacts
 .DS_Store
