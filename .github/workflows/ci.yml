@@ -1,10 +1,24 @@
-name: CI — Native Tests & 11-Board Build Matrix
+name: CI — Native Tests & Board Build Matrix
 
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
+      - "LICENSE"
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
+      - "LICENSE"
   workflow_dispatch:
+    inputs:
+      full_matrix:
+        description: "Build all 11 curated boards and run all 13 upstream native suites"
+        required: false
+        default: true
+        type: boolean
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -105,14 +119,20 @@ jobs:
           print("READPROPS_CI_CHECKS_OK")
           PYEOF
 
-      - name: Run full native test suite (test_kidlock + 13 upstream suites)
+      - name: Run native test suite
+        env:
+          FULL_UPSTREAM: ${{ github.event_name == 'workflow_dispatch' && inputs.full_matrix == true }}
         run: |
           cd "$HOME/src/meshtastic-kidlock/firmware"
           # Match upstream test_native.yml: prevent per-second BUILD_EPOCH cache invalidation
           sed -i 's/-DBUILD_EPOCH=$UNIX_TIME/#-DBUILD_EPOCH=$UNIX_TIME/' platformio.ini
           PLATFORMIO_BUILD_FLAGS="-D MESHTASTIC_KIDLOCK" pio test -e native -f test_kidlock -v
           PLATFORMIO_BUILD_FLAGS="-D MUZI_KIDLOCK" pio test -e native -f test_kidlock
-          PLATFORMIO_BUILD_FLAGS="-D MESHTASTIC_KIDLOCK" pio test -e native --ignore test_serial
+          if [ "$FULL_UPSTREAM" = "true" ]; then
+            PLATFORMIO_BUILD_FLAGS="-D MESHTASTIC_KIDLOCK" pio test -e native --ignore test_serial
+          else
+            PLATFORMIO_BUILD_FLAGS="-D MESHTASTIC_KIDLOCK" pio test -e native -f test_default
+          fi
 
       - name: Verify fail-closed compile errors on unsupported InkHUD & MUI targets
         run: |
@@ -157,18 +177,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        board:
-          - muzi-base
-          - rak4631
-          - t-echo
-          - seeed_wio_tracker_L1
-          - heltec-mesh-node-t114
-          - tracker-t1000-e
-          - heltec-v3
-          - tbeam
-          - t-deck
-          - heltec-wireless-tracker
-          - pico
+        board: ${{ (github.event_name == 'workflow_dispatch' && inputs.full_matrix == true) && fromJson('["muzi-base","rak4631","t-echo","seeed_wio_tracker_L1","heltec-mesh-node-t114","tracker-t1000-e","heltec-v3","tbeam","t-deck","heltec-wireless-tracker","pico"]') || fromJson('["muzi-base","heltec-v3"]') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

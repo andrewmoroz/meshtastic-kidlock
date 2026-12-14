@@ -66,7 +66,12 @@ if ($ListBoards) {
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = "wsl.exe"
 $escaped = $argsList | ForEach-Object {
-    if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+    if ($_ -eq '' -or $_ -match '[\s"]') {
+        $inner = ($_ -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1'
+        '"' + $inner + '"'
+    } else {
+        $_
+    }
 }
 $psi.Arguments = ($escaped -join " ")
 $psi.UseShellExecute = $false

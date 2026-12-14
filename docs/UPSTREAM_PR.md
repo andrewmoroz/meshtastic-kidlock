@@ -10,7 +10,7 @@ Long term, the lowest-maintenance outcome for everyone (families, youth programs
 
 In upstream Meshtastic `v2.7.26.54e0d8d`:
 * `src/modules/AdminModule.cpp` (line 87) enforces `config.security.is_managed` against local Bluetooth/USB admin messages (`mp.from == 0`), logging `Ignore local admin payload because is_managed`.
-* **Gap:** None of the on-device BaseUI menus (`src/graphics/Screen.cpp`, `src/graphics/draw/MenuHandler.cpp`), button bindings (`src/input/InputBroker.cpp`), or hardware system shortcuts (`src/modules/SystemCommandsModule.cpp`) check `config.security.is_managed`.
+* **Gap:** None of the on-device BaseUI menus (`src/graphics/Screen.cpp`, `src/graphics/draw/MenuHandler.cpp`), button/joystick bindings (`src/input/InputBroker.cpp`, `src/input/ExpressLRSFiveWay.cpp`), or hardware system shortcuts (`src/modules/SystemCommandsModule.cpp`) check `config.security.is_managed`.
 * As a result, a node marked **Managed** (`is_managed = true`) blocks config changes from a locally connected phone or USB cable, **yet still lets anyone holding the radio change LoRa region/preset, toggle Bluetooth, mute channels, delete messages, or trigger shutdown/factory reset using the physical buttons!**
 
 An upstream search of `meshtastic/firmware` issues and PRs confirmed there is currently no open PR addressing BaseUI enforcement for `is_managed` or on-device read-only/kiosk mode.
@@ -44,7 +44,7 @@ Submitting one monolithic "kid-lock" PR with custom version suffixes is unlikely
 | --- | --- | --- |
 | `src/graphics/Screen.h`, `src/graphics/Screen.cpp` | **PR #1** | Replace `#ifdef MESHTASTIC_KIDLOCK` with runtime `config.security.is_managed` check (or helper `isUiLocked()`). |
 | `src/graphics/draw/MenuHandler.cpp` | **PR #1** (mute/delete/E-Ink) & **PR #2** (`replyMenu` ch0) | Split cleanly along menu vs. reply-target lines. |
-| `src/input/InputBroker.cpp` | **PR #1** | Check `config.security.is_managed` dynamically in `SystemCommandsModule` (since `InputBroker::Init()` runs at boot before remote admin could toggle `is_managed`). |
+| `src/input/InputBroker.cpp`, `src/input/ExpressLRSFiveWay.cpp` | **PR #1** | Check `config.security.is_managed` dynamically in `SystemCommandsModule` and `ExpressLRSFiveWay` (since `InputBroker::Init()` runs at boot before remote admin could toggle `is_managed`). |
 | `src/modules/SystemCommandsModule.cpp` | **PR #1** | Runtime check on `config.security.is_managed` handles boot-time AND live remote toggles cleanly. |
 | `src/modules/CannedMessageModule.h`, `src/modules/CannedMessageModule.cpp` | **PR #2** | Primary-channel send clamp + OOB guard on `currentMessageIndex` (the OOB guard is independently worth upstreaming as a bugfix!). |
 | `src/configuration.h` | **Downstream / PR #1** | Keep fail-closed guards if compiled as a compile-time flag; if runtime `is_managed`, also add InkHUD/MUI parity checks before closing the upstream issue. |

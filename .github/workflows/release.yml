@@ -217,7 +217,7 @@ jobs:
           * **ESP32-S3 / ESP32 (\`.factory.bin\` + \`.bin\` + \`littlefs\`):** \`heltec-v3\`, \`tbeam\`, \`t-deck\` (BaseUI QWERTY), \`heltec-wireless-tracker\`
           * **RP2040 (UF2):** \`pico\`
 
-          > **Note:** Pair this firmware with [Two-Layer Lock](docs/TWO_LAYER_LOCK.md) (Fixed Bluetooth PIN or Managed Mode + Admin Key) so unauthorized phones cannot pair over Bluetooth.
+          > **Note:** Pair this firmware with [Two-Layer Lock](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/main/docs/TWO_LAYER_LOCK.md) (Fixed Bluetooth PIN or Managed Mode + Admin Key) so unauthorized phones cannot pair over Bluetooth.
 
           ### Key Behavior
           * All BaseUI info screens remain visible and browsable; pressing **Select** on config screens flashes \`Settings locked\`.
@@ -236,7 +236,7 @@ jobs:
           \`\`\`
 
           ### License & Upstream Attribution
-          Licensed under **GNU GPL-3.0** (\`LICENSE\`). Derived from [meshtastic/firmware \`${MESHTASTIC_TAG}\`](https://github.com/meshtastic/firmware/tree/${MESHTASTIC_TAG}) with complete source modifications in \`patches/meshtastic-kidlock-v2.7.26.patch\`. Unofficial community build; not affiliated with or endorsed by Meshtastic LLC, Muzi Works, Seeed Studio, Heltec, RAKwireless, or LilyGO.
+          Licensed under **GNU GPL-3.0** ([\`LICENSE\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/main/LICENSE)). Derived from [meshtastic/firmware \`${MESHTASTIC_TAG}\`](https://github.com/meshtastic/firmware/tree/${MESHTASTIC_TAG}) with complete source modifications in [\`patches/meshtastic-kidlock-v2.7.26.patch\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/main/patches/meshtastic-kidlock-v2.7.26.patch). Unofficial community build; not affiliated with or endorsed by Meshtastic LLC, Muzi Works, Seeed Studio, Heltec, RAKwireless, or LilyGO.
           EOF
 
       - name: Create or update GitHub Release

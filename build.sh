@@ -451,6 +451,8 @@ if [ "$SKIP_SIM" != "1" ]; then
 fi
 
 # 4. Build each requested board target
+SHORT_VER="$(printf '%s\n' "$MESHTASTIC_TAG" | sed -E 's/^v?([0-9]+\.[0-9]+\.[0-9]+).*/\1/')"
+[ -n "$SHORT_VER" ] || { echo "Error: Could not parse MAJOR.MINOR.PATCH from tag: $MESHTASTIC_TAG" >&2; exit 2; }
 mkdir -p "$OUT_DIR"
 set -f
 for board in $BOARD_LIST; do
@@ -477,8 +479,8 @@ PYEOF
   PLATFORMIO_BUILD_FLAGS="-D MESHTASTIC_KIDLOCK -ffile-prefix-map=$HOME=/build" \
     "./$build_script" "$board"
 
-  rm -f "$OUT_DIR/firmware-${board}-"* "$OUT_DIR/littlefs-${board}-"*
-  for f in release/firmware-"${board}"-* release/littlefs-"${board}"-*; do
+  rm -f "$OUT_DIR/firmware-${board}-${SHORT_VER}."* "$OUT_DIR/littlefs-${board}-${SHORT_VER}."*
+  for f in release/firmware-"${board}-${SHORT_VER}."* release/littlefs-"${board}-${SHORT_VER}."*; do
     [ -f "$f" ] || continue
     cp -v "$f" "$OUT_DIR/"
   done
