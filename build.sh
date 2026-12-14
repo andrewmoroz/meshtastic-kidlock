@@ -109,20 +109,30 @@ if [ -z "$BOARDS_CSV" ]; then
   BOARDS_CSV="muzi-base"
 fi
 
-# Expand comma-separated list and 'all' (Bash 3.2 compatible)
+# Expand comma-separated list, deduplicate, and expand 'all' (Bash 3.2 compatible, glob-safe)
 BOARD_LIST=""
 OLD_IFS="$IFS"
+set -f
 IFS=","
 for raw in $BOARDS_CSV; do
   trimmed="$(echo "$raw" | tr -d '[:space:]')"
   [ -n "$trimmed" ] || continue
   if [ "$trimmed" = "all" ]; then
-    BOARD_LIST="$BOARD_LIST $ALL_BOARDS"
+    for ab in $ALL_BOARDS; do
+      case " $BOARD_LIST " in
+        *" $ab "*) ;;
+        *) BOARD_LIST="$BOARD_LIST $ab" ;;
+      esac
+    done
   else
-    BOARD_LIST="$BOARD_LIST $trimmed"
+    case " $BOARD_LIST " in
+      *" $trimmed "*) ;;
+      *) BOARD_LIST="$BOARD_LIST $trimmed" ;;
+    esac
   fi
 done
 IFS="$OLD_IFS"
+set +f
 
 if [ -z "$(echo "$BOARD_LIST" | tr -d '[:space:]')" ]; then
   echo "Error: No boards specified." >&2
@@ -176,8 +186,11 @@ ensure_pio() {
 }
 
 resolve_board_info() {
+  # Usage: resolve_board_info <board> [repo_root]
   # Prints: ARCH|BUILD_SCRIPT|IS_HEADLESS|UF2_FAMILY
-  python3 - "$REPO" "$1" <<'PYEOF'
+  local board="$1"
+  local lookup_repo="${2:-$REPO}"
+  python3 - "$lookup_repo" "$board" <<'PYEOF'
 import glob, os, re, sys
 
 repo, board = sys.argv[1], sys.argv[2]
@@ -383,13 +396,15 @@ if [ "$CHECK_ONLY" = "1" ]; then
   git -C "$TMPCHK" apply --check "$PATCH_PATH"
   echo "Patch cleanly applies to $MESHTASTIC_TAG"
 
+  set -f
   for board in $BOARD_LIST; do
-    info="$(resolve_board_info "$board")"
+    info="$(resolve_board_info "$board" "$TMPCHK")"
     arch="$(echo "$info" | cut -d'|' -f1)"
     is_headless="$(echo "$info" | cut -d'|' -f3)"
     uf2_family="$(echo "$info" | cut -d'|' -f4)"
     verify_board_outputs "$board" "$arch" "$is_headless" "$uf2_family"
   done
+  set +f
 
   if [ -f "$OUT_DIR/SHA256SUMS.txt" ]; then
     (cd "$OUT_DIR" && sha256_check SHA256SUMS.txt)
@@ -427,8 +442,10 @@ fi
 
 # 4. Build each requested board target
 mkdir -p "$OUT_DIR"
+set -f
 for board in $BOARD_LIST; do
-  info="$(resolve_board_info "$board")"
+  set +f
+  info="$(resolve_board_info "$board" "$REPO")"
   arch="$(echo "$info" | cut -d'|' -f1)"
   build_script="$(echo "$info" | cut -d'|' -f2)"
   is_headless="$(echo "$info" | cut -d'|' -f3)"
@@ -457,7 +474,9 @@ PYEOF
   done
 
   verify_board_outputs "$board" "$arch" "$is_headless" "$uf2_family"
+  set -f
 done
+set +f
 
 write_checksums
 echo "BUILD_AND_VERIFY_COMPLETE"

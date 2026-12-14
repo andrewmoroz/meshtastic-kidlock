@@ -1,20 +1,67 @@
 diff --git a/bin/readprops.py b/bin/readprops.py
-index 4b92d63..1ee972a 100644
+index 4b92d63..1ec1c57 100644
 --- a/bin/readprops.py
 +++ b/bin/readprops.py
-@@ -28,6 +28,12 @@ def readProps(prefsLoc):
-             subprocess.check_output(["git", "diff", "HEAD"]).decode("utf-8").strip()
+@@ -1,6 +1,7 @@
+ import configparser
+ import subprocess
+ import os
++import re
+ run_number = os.getenv('GITHUB_RUN_NUMBER', '0')
+ build_location = os.getenv('BUILD_LOCATION', 'local')
+ 
+@@ -17,26 +18,42 @@ def readProps(prefsLoc):
+     )
+ 
+     # Try to find current build SHA if if the workspace is clean.  This could fail if git is not installed
++    sha = None
+     try:
+         # Pin abbreviation length to keep local builds and CI matching (avoid auto-shortening)
+         sha = (
+-            subprocess.check_output(["git", "rev-parse", "--short=7", "HEAD"])
++            subprocess.check_output(["git", "rev-parse", "--short=7", "HEAD"], stderr=subprocess.DEVNULL)
+             .decode("utf-8")
+             .strip()
          )
-         suffix = sha
-+        custom_suffix = os.getenv("MESHTASTIC_VERSION_SUFFIX", "").strip()
-+        pio_flags = os.getenv("PLATFORMIO_BUILD_FLAGS", "")
-+        if custom_suffix:
-+            suffix = custom_suffix
-+        elif "MESHTASTIC_KIDLOCK" in pio_flags or "MUZI_KIDLOCK" in pio_flags:
-+            suffix = "kidlock"
+         isDirty = (
+-            subprocess.check_output(["git", "diff", "HEAD"]).decode("utf-8").strip()
++            subprocess.check_output(["git", "diff", "HEAD"], stderr=subprocess.DEVNULL).decode("utf-8").strip()
+         )
+-        suffix = sha
          # if isDirty:
          #     # short for 'dirty', we want to keep our verstrings source for protobuf reasons
-         #     suffix = sha + "-d"
+-        #     suffix = sha + "-d"
+-        verObj["long"] = "{}.{}".format(verObj["short"], suffix)
+-        verObj["deb"] = "{}.{}~{}{}".format(verObj["short"], run_number, build_location, sha)
+-    except:
+-        # print("Unexpected error:", sys.exc_info()[0])
+-        # traceback.print_exc()
++        #     sha = sha + "-d"
++    except Exception:
++        sha = None
++
++    custom_suffix = os.getenv("MESHTASTIC_VERSION_SUFFIX", "").strip()
++    pio_flags = os.getenv("PLATFORMIO_BUILD_FLAGS", "")
++    kidlock_enabled = bool(re.search(r"(?:^|\s)-D\s*(?:MESHTASTIC_KIDLOCK|MUZI_KIDLOCK)(?:=1)?(?:\s|$)", pio_flags))
++    if custom_suffix:
++        suffix = custom_suffix
++        long_ver = "{}.{}".format(verObj["short"], suffix)
++        if len(long_ver) > 17:
++            raise ValueError("MESHTASTIC_VERSION_SUFFIX produces '{}' (>17 char protobuf limit)".format(long_ver))
++        verObj["long"] = long_ver
++    elif kidlock_enabled:
++        verObj["long"] = "{}.kidlock".format(verObj["short"])
++    elif sha:
++        verObj["long"] = "{}.{}".format(verObj["short"], sha)
++    else:
+         verObj["long"] = verObj["short"]
++
++    if sha:
++        verObj["deb"] = "{}.{}~{}{}".format(verObj["short"], run_number, build_location, sha)
++    else:
+         verObj["deb"] = "{}.{}~{}".format(verObj["short"], run_number, build_location)
+ 
+     # print("firmware version " + verStr)
 diff --git a/src/configuration.h b/src/configuration.h
 index 87fc3ef..14558cf 100644
 --- a/src/configuration.h
@@ -135,7 +182,7 @@ index 6472f3e..46a698c 100644
          if (lastDot != nullptr) {
              *lastDot = '\0';
 diff --git a/src/graphics/draw/MenuHandler.cpp b/src/graphics/draw/MenuHandler.cpp
-index 812d457..3da22df 100644
+index 812d457..7948c86 100644
 --- a/src/graphics/draw/MenuHandler.cpp
 +++ b/src/graphics/draw/MenuHandler.cpp
 @@ -536,6 +536,10 @@ void menuHandler::messageResponseMenu()
@@ -262,6 +309,40 @@ index 812d457..3da22df 100644
  #endif
          } else if (selected == Sleep) {
              screen->setOn(false);
+@@ -2657,6 +2689,33 @@ void menuHandler::handleMenuSwitch(OLEDDisplay *display)
+ {
+     if (menuQueue != MenuNone)
+         test_count = 0;
++#ifdef MESHTASTIC_KIDLOCK
++    (void)display;
++    switch (menuQueue) {
++    case MenuNone:
++        break;
++    case ThrottleMessage:
++        screen->showSimpleBanner("Too Many Attempts\nTry again in 60 seconds.", 5000);
++        break;
++    case KeyVerificationFinalPrompt:
++        keyVerificationFinalPrompt();
++        break;
++    case MessageResponseMenu:
++        messageResponseMenu();
++        break;
++    case ReplyMenu:
++        replyMenu();
++        break;
++    case MessageViewModeMenu:
++        messageViewModeMenu();
++        break;
++    default:
++        screen->showSimpleBanner("Settings locked", 2000);
++        break;
++    }
++    menuQueue = MenuNone;
++    return;
++#endif
+     switch (menuQueue) {
+     case MenuNone:
+         break;
 diff --git a/src/input/InputBroker.cpp b/src/input/InputBroker.cpp
 index c84eb2c..b98b8c7 100644
 --- a/src/input/InputBroker.cpp
@@ -304,7 +385,7 @@ index c84eb2c..b98b8c7 100644
      }
  #endif
 diff --git a/src/modules/CannedMessageModule.cpp b/src/modules/CannedMessageModule.cpp
-index 7d52893..2eb05ac 100644
+index 7d52893..898e88e 100644
 --- a/src/modules/CannedMessageModule.cpp
 +++ b/src/modules/CannedMessageModule.cpp
 @@ -82,18 +82,27 @@ void CannedMessageModule::LaunchWithDestination(NodeNum newDest, uint8_t newChan
@@ -469,7 +550,25 @@ index 7d52893..2eb05ac 100644
      lastDest = dest;
      lastChannel = channel;
      lastDestSet = true;
-@@ -1262,10 +1308,12 @@ int32_t CannedMessageModule::runOnce()
+@@ -1050,6 +1096,9 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+     this->lastSentNode = dest;
+     this->incoming = dest;
+ 
++#ifdef MESHTASTIC_KIDLOCK
++    p->pki_encrypted = false;
++#else
+     // Manually find the node by number to check PKI capability
+     meshtastic_NodeInfoLite *node = nullptr;
+     size_t numMeshNodes = nodeDB->getNumMeshNodes();
+@@ -1066,6 +1115,7 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+         p->pki_encrypted = true;
+         p->channel = 0; // force PKI
+     }
++#endif
+ 
+     // Track this packet’s request ID for matching ACKs
+     this->lastRequestId = p->id;
+@@ -1262,10 +1312,12 @@ int32_t CannedMessageModule::runOnce()
                  this->updateState(CANNED_MESSAGE_RUN_STATE_INACTIVE);
              }
          } else {
@@ -482,7 +581,7 @@ index 7d52893..2eb05ac 100644
              if ((this->messagesCount > this->currentMessageIndex) && (strlen(this->messages[this->currentMessageIndex]) > 0)) {
                  if (strcmp(this->messages[this->currentMessageIndex], "~") == 0) {
                      return INT32_MAX;
-@@ -1306,6 +1354,9 @@ int32_t CannedMessageModule::runOnce()
+@@ -1306,6 +1358,9 @@ int32_t CannedMessageModule::runOnce()
          // Only auto-highlight [Select Destination] if we’re ACTIVELY browsing,
          // not when coming back from a sent message.
          if (this->runState == CANNED_MESSAGE_RUN_STATE_ACTIVE) {
@@ -492,7 +591,7 @@ index 7d52893..2eb05ac 100644
              int selectDestination = 0;
              for (int i = 0; i < this->messagesCount; ++i) {
                  if (strcmp(this->messages[i], "[Select Destination]") == 0) {
-@@ -1314,6 +1365,7 @@ int32_t CannedMessageModule::runOnce()
+@@ -1314,6 +1369,7 @@ int32_t CannedMessageModule::runOnce()
                  }
              }
              this->currentMessageIndex = selectDestination;
@@ -594,10 +693,10 @@ index 7e07414..9cfbda0 100644
          // No other input events handled here
 diff --git a/test/test_kidlock/test_main.cpp b/test/test_kidlock/test_main.cpp
 new file mode 100644
-index 0000000..711ef29
+index 0000000..8a777fb
 --- /dev/null
 +++ b/test/test_kidlock/test_main.cpp
-@@ -0,0 +1,945 @@
+@@ -0,0 +1,1002 @@
 +#include "MeshTypes.h"
 +#include "TestUtil.h"
 +#include <unity.h>
@@ -1388,6 +1487,61 @@ index 0000000..711ef29
 +    TEST_ASSERT_EQUAL_UINT8(0, KidlockTestShim::getChannel(*testCanned));
 +}
 +
++void test_handle_menu_switch_blocks_every_forbidden_settings_menu()
++{
++    const graphics::menuHandler::screenMenus forbidden[] = {
++        graphics::menuHandler::LoraMenu,
++        graphics::menuHandler::LoraPicker,
++        graphics::menuHandler::RadioPresetPicker,
++        graphics::menuHandler::DeviceRolePicker,
++        graphics::menuHandler::SystemBaseMenu,
++        graphics::menuHandler::PowerMenu,
++        graphics::menuHandler::ShutdownMenu,
++        graphics::menuHandler::RebootMenu,
++        graphics::menuHandler::ResetNodeDbMenu,
++        graphics::menuHandler::BluetoothToggleMenu,
++        graphics::menuHandler::WifiToggleMenu,
++        graphics::menuHandler::DeleteMessagesMenu,
++        graphics::menuHandler::FrameToggles,
++        graphics::menuHandler::BuzzerModeMenuPicker,
++        graphics::menuHandler::BrightnessPicker,
++        graphics::menuHandler::ManageNodeMenu,
++    };
++    for (auto m : forbidden) {
++        graphics::NotificationRenderer::resetBanner();
++        graphics::menuHandler::menuQueue = m;
++        graphics::menuHandler::handleMenuSwitch(mockDisp);
++        TEST_ASSERT_EQUAL_INT((int)graphics::menuHandler::MenuNone, (int)graphics::menuHandler::menuQueue);
++        TEST_ASSERT_EQUAL_STRING("Settings locked", graphics::NotificationRenderer::alertBannerMessage);
++        TEST_ASSERT_TRUE(graphics::NotificationRenderer::alertBannerCallback == nullptr);
++    }
++    // Allowed messaging menu still dispatches cleanly
++    graphics::NotificationRenderer::resetBanner();
++    graphics::menuHandler::menuQueue = graphics::menuHandler::ReplyMenu;
++    graphics::menuHandler::handleMenuSwitch(mockDisp);
++    TEST_ASSERT_EQUAL_INT((int)graphics::menuHandler::MenuNone, (int)graphics::menuHandler::menuQueue);
++    TEST_ASSERT_EQUAL_STRING("Send to #Family", graphics::NotificationRenderer::alertBannerMessage);
++}
++
++void test_send_text_never_sets_pki_even_if_rogue_broadcast_node_in_nodedb()
++{
++    auto *peer = nodeDB->getMeshNode(0x22222222);
++    TEST_ASSERT_NOT_NULL(peer);
++    NodeNum origNum = peer->num;
++    peer->num = NODENUM_BROADCAST;
++    peer->has_user = true;
++    peer->user.public_key.size = 32;
++    memset(peer->user.public_key.bytes, 0x55, 32);
++
++    KidlockTestShim::callSendText(*testCanned, NODENUM_BROADCAST, 2, "Broadcast Safe");
++    peer->num = origNum;
++
++    TEST_ASSERT_EQUAL_INT(1, testRouter->sendCount);
++    TEST_ASSERT_EQUAL_UINT32(NODENUM_BROADCAST, testRouter->lastTo);
++    TEST_ASSERT_EQUAL_UINT8(0, testRouter->lastCh);
++    TEST_ASSERT_FALSE(testRouter->lastPki);
++}
++
 +void test_firmware_version_has_kidlock_tag_and_fits_protobuf_and_ios_parser()
 +{
 +    const char *ver = optstr(APP_VERSION);
@@ -1516,6 +1670,8 @@ index 0000000..711ef29
 +    RUN_TEST(test_adversarial_preset_named_select_destination_and_unnamed_ch0);
 +    RUN_TEST(test_ultralow_empty_messages_menu_clamps_to_channel_0);
 +    RUN_TEST(test_physical_keyboard_direct_entry_from_inactive_clamps_to_channel_0);
++    RUN_TEST(test_handle_menu_switch_blocks_every_forbidden_settings_menu);
++    RUN_TEST(test_send_text_never_sets_pki_even_if_rogue_broadcast_node_in_nodedb);
 +    RUN_TEST(test_firmware_version_has_kidlock_tag_and_fits_protobuf_and_ios_parser);
 +
 +    const char *dumpDir = getenv("KIDLOCK_DUMP_SCREENSHOTS");

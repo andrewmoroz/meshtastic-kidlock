@@ -62,6 +62,49 @@ jobs:
           git apply --check "$GITHUB_WORKSPACE/patches/meshtastic-kidlock-v2.7.26.patch"
           git apply "$GITHUB_WORKSPACE/patches/meshtastic-kidlock-v2.7.26.patch"
 
+      - name: Run readprops.py edge-case regression checks
+        run: |
+          cd "$HOME/src/meshtastic-kidlock/firmware"
+          python3 - <<'PYEOF'
+          import os, shutil, sys, tempfile
+          sys.path.insert(0, "bin")
+          import readprops
+          cases = [
+              ({"PLATFORMIO_BUILD_FLAGS": "-D MESHTASTIC_KIDLOCK"}, "2.7.26.kidlock"),
+              ({"PLATFORMIO_BUILD_FLAGS": "-DMESHTASTIC_KIDLOCK"}, "2.7.26.kidlock"),
+              ({"PLATFORMIO_BUILD_FLAGS": "-D MUZI_KIDLOCK"}, "2.7.26.kidlock"),
+              ({"PLATFORMIO_BUILD_FLAGS": "-U MESHTASTIC_KIDLOCK"}, "2.7.26.54e0d8d"),
+              ({"PLATFORMIO_BUILD_FLAGS": "-D MESHTASTIC_KIDLOCK=0"}, "2.7.26.54e0d8d"),
+              ({"PLATFORMIO_BUILD_FLAGS": "-D DISABLE_MESHTASTIC_KIDLOCK"}, "2.7.26.54e0d8d"),
+              ({"PLATFORMIO_BUILD_FLAGS": ""}, "2.7.26.54e0d8d"),
+          ]
+          for env_override, expected in cases:
+              os.environ.pop("MESHTASTIC_VERSION_SUFFIX", None)
+              os.environ["PLATFORMIO_BUILD_FLAGS"] = env_override["PLATFORMIO_BUILD_FLAGS"]
+              got = readprops.readProps("version.properties")["long"]
+              assert got == expected, f"Failed {env_override}: got={got}, expected={expected}"
+          os.environ["MESHTASTIC_VERSION_SUFFIX"] = "waytoolongcustomsuffix"
+          try:
+              readprops.readProps("version.properties")
+              raise AssertionError("Expected ValueError for >17 char suffix")
+          except ValueError:
+              pass
+          finally:
+              os.environ.pop("MESHTASTIC_VERSION_SUFFIX", None)
+          td = tempfile.mkdtemp(prefix="readprops-nogit-")
+          orig = os.getcwd()
+          try:
+              shutil.copy("version.properties", os.path.join(td, "version.properties"))
+              os.chdir(td)
+              os.environ["PLATFORMIO_BUILD_FLAGS"] = "-D MESHTASTIC_KIDLOCK"
+              assert readprops.readProps("version.properties")["long"] == "2.7.26.kidlock"
+          finally:
+              os.chdir(orig)
+              os.environ.pop("PLATFORMIO_BUILD_FLAGS", None)
+              shutil.rmtree(td)
+          print("READPROPS_CI_CHECKS_OK")
+          PYEOF
+
       - name: Run full native test suite (test_kidlock + 13 upstream suites)
         run: |
           cd "$HOME/src/meshtastic-kidlock/firmware"
