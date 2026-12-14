@@ -217,14 +217,17 @@ jobs:
           * **ESP32-S3 / ESP32 (\`.factory.bin\` + \`.bin\` + \`littlefs\`):** \`heltec-v3\`, \`tbeam\`, \`t-deck\` (BaseUI QWERTY), \`heltec-wireless-tracker\`
           * **RP2040 (UF2):** \`pico\`
 
+          > **Hardware Testing Status:** Physically tested on **`muzi-base`** (Muzi Works SuperBase). The other 10 targets are compile-, ELF-disassembly-, and simulator-verified — community hardware reports are welcome.
+
           > **Note:** Pair this firmware with [Two-Layer Lock](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/main/docs/TWO_LAYER_LOCK.md) (Fixed Bluetooth PIN or Managed Mode + Admin Key) so unauthorized phones cannot pair over Bluetooth.
 
           ### Key Behavior
           * All BaseUI info screens remain visible and browsable; pressing **Select** on config screens flashes \`Settings locked\`.
-          * On-device sending (Presets, virtual OSK, and T-Deck physical QWERTY) is strictly locked to **Channel 0**.
-          * Button-triggered shutdown, factory reset, GPS toggle, Bluetooth toggle, reboot, and brightness hotkeys are disabled (power off switchless boards via the Meshtastic app/CLI).
+          * Unreachable settings-menu code paths are compiled out and dead-code eliminated by the linker (saving ~51.7 KB flash on nRF52840).
+          * On-device sending (Presets, virtual OSK, and T-Deck physical QWERTY) is strictly locked to **Channel 0** (broadcast, non-PKI).
+          * Button-triggered shutdown, factory reset, GPS toggle, Bluetooth toggle, reboot, and brightness hotkeys are disabled across \`InputBroker\`, \`SystemCommandsModule\`, and \`ExpressLRSFiveWay\` (power off switchless boards via the Meshtastic app/CLI).
           * **Bluetooth & USB (\`AdminModule\` / \`PhoneAPI\`) remain 100% stock.**
-          * All binaries are compiled with \`-ffile-prefix-map=\$HOME=/build\` and verified for zero local path leaks and valid ELF/flash markers.
+          * All binaries are compiled with \`-ffile-prefix-map=\$HOME=/build\` and verified for zero local path leaks, dead-code purge, and valid ELF/flash markers.
 
           ### Flashing Quick Reference
           * **nRF52840 / RP2040 (\`.uf2\`):** Double-click **Reset** to mount the USB drive. On macOS use \`cp -X ~/Downloads/<file>.uf2 /Volumes/<DRIVE>/\` (avoids Finder \`Error -36\`).
@@ -248,6 +251,7 @@ jobs:
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" dist/* --clobber
             gh release edit "$RELEASE_TAG" \
+              --target "$GITHUB_SHA" \
               --title "Meshtastic Kid-Lock ${RELEASE_TAG}" \
               --notes-file /tmp/release-notes.md
           else

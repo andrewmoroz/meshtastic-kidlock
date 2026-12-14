@@ -41,6 +41,8 @@ Every release automatically builds, verifies, and publishes checksummed firmware
 | `heltec-wireless-tracker` | ESP32-S3 | BaseUI ST7735 + GPS | `.factory.bin`, `.bin`, `littlefs` |
 | `pico` | RP2040 | RP2040 BaseUI | `.uf2` |
 
+> **Hardware Testing Status:** Physically bench-tested on **`muzi-base`** (Muzi Works SuperBase). The other 10 prebuilt targets are verified via full PlatformIO builds, ARM/Xtensa ELF symbol & disassembly audits, `183 / 183` native simulation tests, and binary marker/checksum checks, but have not yet been flashed onto physical hardware — community test reports and PRs are welcome.
+
 > **Note on Seeed SenseCAP Mesh-Tracker X1 (`seeed_mesh_tracker_X1`):** Added upstream in Meshtastic `v2.8.x` Alpha (not present in `v2.7.26` Beta). It uses the exact same headless `MESHTASTIC_EXCLUDE_SCREEN=1` + `BUTTON_PIN` architecture as `tracker-t1000-e`, and `build.sh` already handles headless verification automatically once `v2.8` graduates from Alpha.
 
 ---
@@ -127,4 +129,4 @@ This repository contains a derivative patch set and build/CI automation for [Mes
 
 In accordance with upstream Meshtastic licensing, this project and all release binaries are distributed under the **GNU General Public License v3.0 (GPL-3.0)** — see [`LICENSE`](LICENSE). Complete corresponding source modifications are provided in [`patches/meshtastic-kidlock-v2.7.26.patch`](patches/meshtastic-kidlock-v2.7.26.patch), along with the build scripts [`build.sh`](build.sh) and [`build.ps1`](build.ps1).
 
-*Disclaimer: This is an unofficial community modification and is not affiliated with, endorsed by, or supported by Meshtastic LLC, Muzi Works, Seeed Studio, Heltec, RAKwireless, or LilyGO. Meshtastic® is a registered trademark of Meshtastic LLC.*
+*Disclaimer: This is an unofficial, best-effort community modification maintained on a personal basis and is not affiliated with, endorsed by, or supported by Meshtastic LLC, Muzi Works, Seeed Studio, Heltec, RAKwireless, or LilyGO. Meshtastic® is a registered trademark of Meshtastic LLC.*
