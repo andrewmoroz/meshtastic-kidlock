@@ -310,6 +310,10 @@ def check_markers(label, blob):
         assert b"Send to #%s\x00" in blob, f"Missing Send to #%s in {label}"
         assert b"[Select Destination]\x00" not in blob, f"Unexpected [Select Destination] in {label}"
         assert b"Mute Channel\x00" not in blob, f"Unexpected Mute Channel in {label}"
+        assert b"Bluetooth Toggle\x00" not in blob, f"Unexpected Bluetooth Toggle in {label}"
+        assert b"Reboot/Shutdown\x00" not in blob, f"Unexpected Reboot/Shutdown in {label}"
+        assert b"Reset NodeDB\x00" not in blob, f"Unexpected Reset NodeDB in {label}"
+        assert b"Show/Hide Frames\x00" not in blob, f"Unexpected Show/Hide Frames in {label}"
 
 check_markers(f"{board} ELF", elf_blob)
 

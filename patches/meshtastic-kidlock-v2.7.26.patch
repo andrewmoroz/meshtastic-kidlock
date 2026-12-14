@@ -87,7 +87,7 @@ index 87fc3ef..14558cf 100644
  // Display feature overrides
  // -----------------------------------------------------------------------------
 diff --git a/src/graphics/Screen.cpp b/src/graphics/Screen.cpp
-index 39de336..5fea943 100644
+index 39de336..f1e434a 100644
 --- a/src/graphics/Screen.cpp
 +++ b/src/graphics/Screen.cpp
 @@ -916,7 +916,7 @@ int32_t Screen::runOnce()
@@ -99,19 +99,39 @@ index 39de336..5fea943 100644
      if (!NotificationRenderer::isOverlayBannerShowing() && config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_UNSET) {
  #if defined(OLED_TINY)
          menuHandler::LoraRegionPicker();
-@@ -1965,6 +1965,11 @@ int Screen::handleInputEvent(const InputEvent *event)
+@@ -1965,6 +1965,23 @@ int Screen::handleInputEvent(const InputEvent *event)
                         this->ui->getUiState()->currentFrame == framesetInfo.positions.home) {
                  cannedMessageModule->LaunchWithDestination(NODENUM_BROADCAST);
              } else if (event->inputEvent == INPUT_BROKER_SELECT) {
 +#ifdef MESHTASTIC_KIDLOCK
 +                if (isKidLockedFrame(this->ui->getUiState()->currentFrame)) {
 +                    showSimpleBanner("Settings locked", 2000);
-+                } else
-+#endif
++                } else if (this->ui->getUiState()->currentFrame == framesetInfo.positions.home) {
++                    menuHandler::homeBaseMenu();
++                } else if (this->ui->getUiState()->currentFrame == framesetInfo.positions.textMessage) {
++                    if (!messageStore.getMessages().empty()) {
++                        menuHandler::messageResponseMenu();
++                    } else {
++                        if (currentResolution == ScreenResolution::UltraLow) {
++                            menuHandler::textMessageMenu();
++                        } else {
++                            menuHandler::textMessageBaseMenu();
++                        }
++                    }
++                }
++#else
                  if (this->ui->getUiState()->currentFrame == framesetInfo.positions.home) {
                      menuHandler::homeBaseMenu();
                  } else if (this->ui->getUiState()->currentFrame == framesetInfo.positions.system) {
-@@ -2013,6 +2018,25 @@ int Screen::handleInputEvent(const InputEvent *event)
+@@ -2002,6 +2019,7 @@ int Screen::handleInputEvent(const InputEvent *event)
+                 } else if (this->ui->getUiState()->currentFrame == framesetInfo.positions.wifi) {
+                     menuHandler::wifiBaseMenu();
+                 }
++#endif
+             } else if (event->inputEvent == INPUT_BROKER_BACK) {
+                 showFrame(FrameDirection::PREVIOUS);
+             } else if (event->inputEvent == INPUT_BROKER_CANCEL) {
+@@ -2013,6 +2031,25 @@ int Screen::handleInputEvent(const InputEvent *event)
      return 0;
  }
  
