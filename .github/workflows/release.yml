@@ -224,7 +224,7 @@ jobs:
           ### Key Behavior
           * All BaseUI information screens remain visible and browsable; pressing **Select** on config screens flashes \`Settings locked\`.
           * Unreachable settings-menu code paths are compiled out and dead-code eliminated by the linker (saving ~51.7 KB of flash on nRF52840).
-          * On-device sending (Presets, virtual on-screen keyboard, and T-Deck physical QWERTY) is strictly locked to **Channel 0** (broadcast, non-PKI).
+          * On-device sending (Presets, virtual on-screen keyboard, and T-Deck physical QWERTY) is strictly locked to **Channel 0** (broadcast, non-PKI), with 1-click **\`Resend Failed\`** in \`Message Action\` whenever the latest outgoing Channel 0 message fails (\`X\`).
           * Button and keyboard shortcuts for shutdown, factory reset, GPS toggle, Bluetooth toggle, reboot, and brightness are disabled (power off switchless boards via the Meshtastic app or CLI).
           * **Bluetooth & USB (\`AdminModule\` / \`PhoneAPI\`) remain 100% stock.**
           * All binaries are compiled with \`-ffile-prefix-map=\$HOME=/build\` and verified for zero builder path leaks, stripped settings-menu strings, and valid ELF/flash markers.

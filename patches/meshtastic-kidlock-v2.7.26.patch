@@ -202,21 +202,73 @@ index 6472f3e..46a698c 100644
          if (lastDot != nullptr) {
              *lastDot = '\0';
 diff --git a/src/graphics/draw/MenuHandler.cpp b/src/graphics/draw/MenuHandler.cpp
-index 812d457..287b527 100644
+index 812d457..b53e975 100644
 --- a/src/graphics/draw/MenuHandler.cpp
 +++ b/src/graphics/draw/MenuHandler.cpp
-@@ -536,6 +536,10 @@ void menuHandler::messageResponseMenu()
+@@ -36,6 +36,31 @@ namespace graphics
+ namespace
+ {
+ 
++#ifdef MESHTASTIC_KIDLOCK
++bool findLatestFailedPrimaryMessage(std::string &outText)
++{
++    outText.clear();
++    if (!nodeDB || !cannedMessageModule || cannedMessageModule->isSendingOrDisabled())
++        return false;
++    const uint32_t myNodeNum = nodeDB->getNodeNum();
++    const auto &msgs = messageStore.getMessages();
++    for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
++        const StoredMessage &m = *it;
++        if (m.sender == myNodeNum && m.type == MessageType::BROADCAST && m.channelIndex == 0) {
++            if (m.ackStatus == AckStatus::NACKED || m.ackStatus == AckStatus::TIMEOUT) {
++                const char *msgText = MessageStore::getText(m);
++                if (msgText && msgText[0] != '\0') {
++                    outText = msgText;
++                    return true;
++                }
++            }
++            return false;
++        }
++    }
++    return false;
++}
++#endif
++
+ // Caller must ensure the provided options array outlives the banner callback.
+ template <typename T, size_t N, typename Callback>
+ BannerOverlayOptions createStaticBannerOptions(const char *message, const MenuOption<T> (&options)[N],
+@@ -517,7 +542,7 @@ void menuHandler::clockMenu()
+ }
+ void menuHandler::messageResponseMenu()
+ {
+-    enum optionsNumbers { Back = 0, ViewMode, DeleteMenu, ReplyMenu, MuteChannel, Aloud, enumEnd };
++    enum optionsNumbers { Back = 0, ViewMode, DeleteMenu, ReplyMenu, MuteChannel, Aloud, ResendFailed, enumEnd };
+ 
+     static const char *optionsArray[enumEnd];
+     static int optionsEnumArray[enumEnd];
+@@ -533,9 +558,21 @@ void menuHandler::messageResponseMenu()
+     optionsArray[options] = "Reply";
+     optionsEnumArray[options++] = ReplyMenu;
+ 
++#ifdef MESHTASTIC_KIDLOCK
++    const bool allowResendView =
++        (mode == graphics::MessageRenderer::ThreadMode::ALL) ||
++        (mode == graphics::MessageRenderer::ThreadMode::CHANNEL && threadChannel == 0);
++    std::string failedPreview;
++    if (allowResendView && findLatestFailedPrimaryMessage(failedPreview)) {
++        optionsArray[options] = "Resend Failed";
++        optionsEnumArray[options++] = ResendFailed;
++    }
++#endif
++
      optionsArray[options] = "View Chats";
      optionsEnumArray[options++] = ViewMode;
  
-+#ifdef MESHTASTIC_KIDLOCK
-+    (void)mode;
-+    (void)threadChannel;
-+#else
++#ifndef MESHTASTIC_KIDLOCK
      // If viewing ALL chats, hide “Mute Chat”
      if (mode != graphics::MessageRenderer::ThreadMode::ALL && mode != graphics::MessageRenderer::ThreadMode::DIRECT) {
          const uint8_t chIndex = (threadChannel != 0) ? (uint8_t)threadChannel : channels.getPrimaryIndex();
-@@ -548,6 +552,7 @@ void menuHandler::messageResponseMenu()
+@@ -548,6 +585,7 @@ void menuHandler::messageResponseMenu()
      // Delete submenu
      optionsArray[options] = "Delete";
      optionsEnumArray[options++] = DeleteMenu;
@@ -224,15 +276,21 @@ index 812d457..287b527 100644
  
  #ifdef HAS_I2S
      optionsArray[options] = "Read Aloud";
-@@ -580,6 +585,7 @@ void menuHandler::messageResponseMenu()
+@@ -580,6 +618,13 @@ void menuHandler::messageResponseMenu()
              menuHandler::menuQueue = menuHandler::ReplyMenu;
              screen->runNow();
  
-+#ifndef MESHTASTIC_KIDLOCK
++#ifdef MESHTASTIC_KIDLOCK
++        } else if (selected == ResendFailed) {
++            std::string resendText;
++            if (findLatestFailedPrimaryMessage(resendText) && cannedMessageModule) {
++                cannedMessageModule->resendTextToPrimary(resendText.c_str());
++            }
++#else
          } else if (selected == MuteChannel) {
              const uint8_t chIndex = (ch != 0) ? (uint8_t)ch : channels.getPrimaryIndex();
              auto &chan = channels.getByIndex(chIndex);
-@@ -591,6 +597,7 @@ void menuHandler::messageResponseMenu()
+@@ -591,6 +636,7 @@ void menuHandler::messageResponseMenu()
          } else if (selected == DeleteMenu) {
              menuHandler::menuQueue = menuHandler::DeleteMessagesMenu;
              screen->runNow();
@@ -240,7 +298,7 @@ index 812d457..287b527 100644
  
  #ifdef HAS_I2S
          } else if (selected == Aloud) {
-@@ -627,6 +634,16 @@ void menuHandler::replyMenu()
+@@ -627,6 +673,16 @@ void menuHandler::replyMenu()
  
      BannerOverlayOptions bannerOptions;
  
@@ -257,7 +315,7 @@ index 812d457..287b527 100644
      // Dynamic title based on thread mode
      auto mode = graphics::MessageRenderer::getThreadMode();
      if (mode == graphics::MessageRenderer::ThreadMode::CHANNEL) {
-@@ -637,6 +654,7 @@ void menuHandler::replyMenu()
+@@ -637,6 +693,7 @@ void menuHandler::replyMenu()
          // View All
          bannerOptions.message = "Reply to Last Msg";
      }
@@ -265,7 +323,7 @@ index 812d457..287b527 100644
  
      bannerOptions.optionsArrayPtr = optionsArray;
      bannerOptions.optionsEnumPtr = optionsEnumArray;
-@@ -656,7 +674,12 @@ void menuHandler::replyMenu()
+@@ -656,7 +713,12 @@ void menuHandler::replyMenu()
  
          // Preset reply
          if (selected == ReplyPreset) {
@@ -279,7 +337,7 @@ index 812d457..287b527 100644
              if (mode == graphics::MessageRenderer::ThreadMode::CHANNEL) {
                  cannedMessageModule->LaunchWithDestination(NODENUM_BROADCAST, ch);
  
-@@ -671,13 +694,18 @@ void menuHandler::replyMenu()
+@@ -671,13 +733,18 @@ void menuHandler::replyMenu()
                      cannedMessageModule->LaunchWithDestination(devicestate.rx_text_message.from);
                  }
              }
@@ -300,7 +358,7 @@ index 812d457..287b527 100644
              if (mode == graphics::MessageRenderer::ThreadMode::CHANNEL) {
                  cannedMessageModule->LaunchFreetextWithDestination(NODENUM_BROADCAST, ch);
  
-@@ -692,7 +720,7 @@ void menuHandler::replyMenu()
+@@ -692,7 +759,7 @@ void menuHandler::replyMenu()
                      cannedMessageModule->LaunchFreetextWithDestination(devicestate.rx_text_message.from);
                  }
              }
@@ -309,7 +367,7 @@ index 812d457..287b527 100644
              return;
          }
      };
-@@ -974,7 +1002,9 @@ void menuHandler::homeBaseMenu()
+@@ -974,7 +1041,9 @@ void menuHandler::homeBaseMenu()
                  uiconfig.screen_brightness = 1;
                  digitalWrite(PIN_EINK_EN, HIGH);
              }
@@ -319,7 +377,7 @@ index 812d457..287b527 100644
  #elif defined(PCA_PIN_EINK_EN)
              if (uiconfig.screen_brightness > 0) {
                  uiconfig.screen_brightness = 0;
-@@ -983,7 +1013,9 @@ void menuHandler::homeBaseMenu()
+@@ -983,7 +1052,9 @@ void menuHandler::homeBaseMenu()
                  uiconfig.screen_brightness = 1;
                  io.digitalWrite(PCA_PIN_EINK_EN, HIGH);
              }
@@ -329,7 +387,7 @@ index 812d457..287b527 100644
  #endif
          } else if (selected == Sleep) {
              screen->setOn(false);
-@@ -2657,6 +2689,30 @@ void menuHandler::handleMenuSwitch(OLEDDisplay *display)
+@@ -2657,6 +2728,30 @@ void menuHandler::handleMenuSwitch(OLEDDisplay *display)
  {
      if (menuQueue != MenuNone)
          test_count = 0;
@@ -425,7 +483,7 @@ index c84eb2c..b98b8c7 100644
      }
  #endif
 diff --git a/src/modules/CannedMessageModule.cpp b/src/modules/CannedMessageModule.cpp
-index 7d52893..df3185b 100644
+index 7d52893..d0446fd 100644
 --- a/src/modules/CannedMessageModule.cpp
 +++ b/src/modules/CannedMessageModule.cpp
 @@ -82,18 +82,27 @@ void CannedMessageModule::LaunchWithDestination(NodeNum newDest, uint8_t newChan
@@ -579,8 +637,34 @@ index 7d52893..df3185b 100644
  
          // [Exit] returns to the main/inactive screen
          if (strcmp(current, "[Exit]") == 0) {
-@@ -1037,6 +1079,10 @@ int CannedMessageModule::handleEmotePickerInput(const InputEvent *event)
+@@ -1035,8 +1077,36 @@ int CannedMessageModule::handleEmotePickerInput(const InputEvent *event)
+     return 0;
+ }
  
++#ifdef MESHTASTIC_KIDLOCK
++void CannedMessageModule::resendTextToPrimary(const char *message)
++{
++    if (!message || !*message)
++        return;
++    if (isSendingOrDisabled())
++        return;
++    size_t len = strnlen(message, MAX_MESSAGE_SIZE - 1);
++    if (len == 0)
++        return;
++    char safeBuf[MAX_MESSAGE_SIZE];
++    memcpy(safeBuf, message, len);
++    safeBuf[len] = '\0';
++    this->currentMessageIndex = -1;
++    this->dest = NODENUM_BROADCAST;
++    this->channel = 0;
++    this->freetext = safeBuf;
++    this->cursor = len;
++    this->payload = CANNED_MESSAGE_RUN_STATE_FREETEXT;
++    this->updateState(CANNED_MESSAGE_RUN_STATE_SENDING_ACTIVE);
++    this->setIntervalFromNow(50);
++}
++#endif
++
  void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const char *message, bool wantReplies)
  {
 +#ifdef MESHTASTIC_KIDLOCK
@@ -590,7 +674,7 @@ index 7d52893..df3185b 100644
      lastDest = dest;
      lastChannel = channel;
      lastDestSet = true;
-@@ -1050,6 +1096,9 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+@@ -1050,6 +1120,9 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
      this->lastSentNode = dest;
      this->incoming = dest;
  
@@ -600,7 +684,7 @@ index 7d52893..df3185b 100644
      // Manually find the node by number to check PKI capability
      meshtastic_NodeInfoLite *node = nullptr;
      size_t numMeshNodes = nodeDB->getNumMeshNodes();
-@@ -1066,6 +1115,7 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+@@ -1066,6 +1139,7 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
          p->pki_encrypted = true;
          p->channel = 0; // force PKI
      }
@@ -608,7 +692,7 @@ index 7d52893..df3185b 100644
  
      // Track this packet’s request ID for matching ACKs
      this->lastRequestId = p->id;
-@@ -1262,11 +1312,18 @@ int32_t CannedMessageModule::runOnce()
+@@ -1262,11 +1336,18 @@ int32_t CannedMessageModule::runOnce()
                  this->updateState(CANNED_MESSAGE_RUN_STATE_INACTIVE);
              }
          } else {
@@ -627,7 +711,7 @@ index 7d52893..df3185b 100644
                  if (strcmp(this->messages[this->currentMessageIndex], "~") == 0) {
                      return INT32_MAX;
                  } else {
-@@ -1306,6 +1363,9 @@ int32_t CannedMessageModule::runOnce()
+@@ -1306,6 +1387,9 @@ int32_t CannedMessageModule::runOnce()
          // Only auto-highlight [Select Destination] if we’re ACTIVELY browsing,
          // not when coming back from a sent message.
          if (this->runState == CANNED_MESSAGE_RUN_STATE_ACTIVE) {
@@ -637,7 +721,7 @@ index 7d52893..df3185b 100644
              int selectDestination = 0;
              for (int i = 0; i < this->messagesCount; ++i) {
                  if (strcmp(this->messages[i], "[Select Destination]") == 0) {
-@@ -1314,6 +1374,7 @@ int32_t CannedMessageModule::runOnce()
+@@ -1314,6 +1398,7 @@ int32_t CannedMessageModule::runOnce()
                  }
              }
              this->currentMessageIndex = selectDestination;
@@ -646,10 +730,10 @@ index 7d52893..df3185b 100644
          }
      } else if (this->runState == CANNED_MESSAGE_RUN_STATE_ACTION_UP) {
 diff --git a/src/modules/CannedMessageModule.h b/src/modules/CannedMessageModule.h
-index f6cb4d0..5a26464 100644
+index f6cb4d0..f18fa32 100644
 --- a/src/modules/CannedMessageModule.h
 +++ b/src/modules/CannedMessageModule.h
-@@ -52,6 +52,9 @@ struct NodeEntry {
+@@ -52,11 +52,21 @@ struct NodeEntry {
  class CannedMessageModule : public SinglePortModule, public Observable<const UIFrameEvent *>, private concurrency::OSThread
  {
    public:
@@ -659,6 +743,18 @@ index f6cb4d0..5a26464 100644
      CannedMessageModule();
  
      void LaunchWithDestination(NodeNum, uint8_t newChannel = 0);
+     void LaunchRepeatDestination();
+     void LaunchFreetextWithDestination(NodeNum, uint8_t newChannel = 0);
++#ifdef MESHTASTIC_KIDLOCK
++    bool isSendingOrDisabled() const
++    {
++        return runState == CANNED_MESSAGE_RUN_STATE_SENDING_ACTIVE || runState == CANNED_MESSAGE_RUN_STATE_DISABLED;
++    }
++    void resendTextToPrimary(const char *message);
++#endif
+ 
+     // === Emote Picker navigation ===
+     int emotePickerIndex = 0; // Tracks currently selected emote in the picker
 diff --git a/src/modules/SystemCommandsModule.cpp b/src/modules/SystemCommandsModule.cpp
 index 7e07414..9cfbda0 100644
 --- a/src/modules/SystemCommandsModule.cpp
@@ -739,10 +835,10 @@ index 7e07414..9cfbda0 100644
          // No other input events handled here
 diff --git a/test/test_kidlock/test_main.cpp b/test/test_kidlock/test_main.cpp
 new file mode 100644
-index 0000000..be91d69
+index 0000000..42e4c9d
 --- /dev/null
 +++ b/test/test_kidlock/test_main.cpp
-@@ -0,0 +1,1022 @@
+@@ -0,0 +1,1217 @@
 +#include "MeshTypes.h"
 +#include "TestUtil.h"
 +#include <unity.h>
@@ -1607,6 +1703,198 @@ index 0000000..be91d69
 +    TEST_ASSERT_EQUAL_INT(-1, KidlockTestShim::getCurrentIndex(*testCanned));
 +}
 +
++
++// 28. Resend Failed appears when latest Ch 0 outgoing message failed (NACKED) and resends cleanly to Ch 0
++void test_resend_failed_appears_and_resends_to_channel_0()
++{
++    messageStore.clearAllMessages();
++    testRouter->resetCapture();
++    KidlockTestShim::setRunState(*testCanned, CANNED_MESSAGE_RUN_STATE_INACTIVE);
++
++    StoredMessage failed;
++    failed.timestamp = 1700000100;
++    failed.sender = nodeDB->getNodeNum();
++    failed.channelIndex = 0;
++    failed.dest = NODENUM_BROADCAST;
++    failed.type = MessageType::BROADCAST;
++    failed.ackStatus = AckStatus::NACKED;
++    const char *orig = "Lunch finished at kids ctr";
++    failed.textOffset = MessageStore::storeText(orig, strlen(orig));
++    failed.textLength = strlen(orig);
++    messageStore.addLiveMessage(failed);
++
++    graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::CHANNEL, 0, 0);
++    graphics::menuHandler::messageResponseMenu();
++
++    TEST_ASSERT_EQUAL_UINT8(4, graphics::NotificationRenderer::alertBannerOptions);
++    TEST_ASSERT_EQUAL_STRING("Back", graphics::NotificationRenderer::optionsArrayPtr[0]);
++    TEST_ASSERT_EQUAL_STRING("Reply", graphics::NotificationRenderer::optionsArrayPtr[1]);
++    TEST_ASSERT_EQUAL_STRING("Resend Failed", graphics::NotificationRenderer::optionsArrayPtr[2]);
++    TEST_ASSERT_EQUAL_STRING("View Chats", graphics::NotificationRenderer::optionsArrayPtr[3]);
++
++    // Select "Resend Failed" (enum value in optionsEnumPtr[2]), then simulate NotificationRenderer::resetBanner()
++    int resendEnumVal = graphics::NotificationRenderer::optionsEnumPtr[2];
++    graphics::NotificationRenderer::alertBannerCallback(resendEnumVal);
++    graphics::NotificationRenderer::resetBanner();
++
++    // While delayed 50ms send is pending, menu must NOT offer duplicate Resend Failed
++    TEST_ASSERT_TRUE(testCanned->isSendingOrDisabled());
++    graphics::menuHandler::messageResponseMenu();
++    TEST_ASSERT_EQUAL_UINT8(3, graphics::NotificationRenderer::alertBannerOptions);
++
++    // Run delayed send via CannedMessageModule::runOnce()
++    KidlockTestShim::callRunOnce(*testCanned);
++    TEST_ASSERT_EQUAL_INT(1, testRouter->sendCount);
++    TEST_ASSERT_EQUAL_UINT32(NODENUM_BROADCAST, testRouter->lastTo);
++    TEST_ASSERT_EQUAL_UINT8(0, testRouter->lastCh);
++    TEST_ASSERT_FALSE(testRouter->lastPki);
++    TEST_ASSERT_EQUAL_STRING(orig, testRouter->lastPayload);
++    TEST_ASSERT_EQUAL_STRING("Sending...", graphics::NotificationRenderer::alertBannerMessage);
++
++    // Newest StoredMessage is the freshly resent message with AckStatus::NONE
++    TEST_ASSERT_EQUAL_size_t(2, messageStore.getMessages().size());
++    TEST_ASSERT_EQUAL(AckStatus::NONE, messageStore.getMessages().back().ackStatus);
++    TEST_ASSERT_EQUAL_STRING(orig, MessageStore::getText(messageStore.getMessages().back()));
++
++    // Complete sending transition back to INACTIVE; Resend Failed stays hidden because latest is NONE/ACKED
++    KidlockTestShim::callRunOnce(*testCanned);
++    TEST_ASSERT_FALSE(testCanned->isSendingOrDisabled());
++    graphics::menuHandler::messageResponseMenu();
++    TEST_ASSERT_EQUAL_UINT8(3, graphics::NotificationRenderer::alertBannerOptions);
++}
++
++// 29. Resend Failed NEVER leaks failed DMs or secondary channels, and hides on DIRECT / secondary views
++void test_resend_failed_ignores_dm_secondary_and_direct_view()
++{
++    messageStore.clearAllMessages();
++    KidlockTestShim::setRunState(*testCanned, CANNED_MESSAGE_RUN_STATE_INACTIVE);
++
++    // Failed private DM sent by us
++    StoredMessage dm;
++    dm.timestamp = 1700000200;
++    dm.sender = nodeDB->getNodeNum();
++    dm.channelIndex = 0;
++    dm.dest = 0x22222222;
++    dm.type = MessageType::DM_TO_US;
++    dm.ackStatus = AckStatus::NACKED;
++    const char *dmTxt = "Secret DM";
++    dm.textOffset = MessageStore::storeText(dmTxt, strlen(dmTxt));
++    dm.textLength = strlen(dmTxt);
++    messageStore.addLiveMessage(dm);
++
++    // Failed secondary-channel broadcast (channel 1)
++    StoredMessage ch1;
++    ch1.timestamp = 1700000210;
++    ch1.sender = nodeDB->getNodeNum();
++    ch1.channelIndex = 1;
++    ch1.dest = NODENUM_BROADCAST;
++    ch1.type = MessageType::BROADCAST;
++    ch1.ackStatus = AckStatus::TIMEOUT;
++    const char *ch1Txt = "Secondary Ch1";
++    ch1.textOffset = MessageStore::storeText(ch1Txt, strlen(ch1Txt));
++    ch1.textLength = strlen(ch1Txt);
++    messageStore.addLiveMessage(ch1);
++
++    graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::ALL, -1, 0);
++    graphics::menuHandler::messageResponseMenu();
++    TEST_ASSERT_EQUAL_UINT8(3, graphics::NotificationRenderer::alertBannerOptions);
++
++    // Now add a legitimate failed Ch 0 message, and verify DIRECT / Ch 1 views still hide Resend Failed
++    StoredMessage ch0;
++    ch0.timestamp = 1700000220;
++    ch0.sender = nodeDB->getNodeNum();
++    ch0.channelIndex = 0;
++    ch0.dest = NODENUM_BROADCAST;
++    ch0.type = MessageType::BROADCAST;
++    ch0.ackStatus = AckStatus::TIMEOUT;
++    const char *ch0Txt = "Family Ch0 fail";
++    ch0.textOffset = MessageStore::storeText(ch0Txt, strlen(ch0Txt));
++    ch0.textLength = strlen(ch0Txt);
++    messageStore.addLiveMessage(ch0);
++
++    graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::DIRECT, -1, 0x22222222);
++    graphics::menuHandler::messageResponseMenu();
++    TEST_ASSERT_EQUAL_UINT8(3, graphics::NotificationRenderer::alertBannerOptions);
++
++    graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::CHANNEL, 1, 0);
++    graphics::menuHandler::messageResponseMenu();
++    TEST_ASSERT_EQUAL_UINT8(3, graphics::NotificationRenderer::alertBannerOptions);
++
++    // On ALL view, it IS shown
++    graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::ALL, -1, 0);
++    graphics::menuHandler::messageResponseMenu();
++    TEST_ASSERT_EQUAL_UINT8(4, graphics::NotificationRenderer::alertBannerOptions);
++    TEST_ASSERT_EQUAL_STRING("Resend Failed", graphics::NotificationRenderer::optionsArrayPtr[2]);
++}
++
++// 30. Stale failed message shadowed by newer ACKED message is ignored; TIMEOUT + incoming peer still shows; null/empty safe
++void test_resend_failed_stale_shadow_and_boundary_guards()
++{
++    messageStore.clearAllMessages();
++    testRouter->resetCapture();
++    KidlockTestShim::setRunState(*testCanned, CANNED_MESSAGE_RUN_STATE_INACTIVE);
++
++    // Older failed Ch 0 message followed by newer ACKED Ch 0 message -> must NOT offer Resend Failed
++    StoredMessage oldFail;
++    oldFail.timestamp = 1700000300;
++    oldFail.sender = nodeDB->getNodeNum();
++    oldFail.channelIndex = 0;
++    oldFail.dest = NODENUM_BROADCAST;
++    oldFail.type = MessageType::BROADCAST;
++    oldFail.ackStatus = AckStatus::TIMEOUT;
++    const char *oldTxt = "Old failed";
++    oldFail.textOffset = MessageStore::storeText(oldTxt, strlen(oldTxt));
++    oldFail.textLength = strlen(oldTxt);
++    messageStore.addLiveMessage(oldFail);
++
++    StoredMessage newerOk = oldFail;
++    newerOk.timestamp = 1700000310;
++    newerOk.ackStatus = AckStatus::ACKED;
++    const char *okTxt = "Newer delivered";
++    newerOk.textOffset = MessageStore::storeText(okTxt, strlen(okTxt));
++    newerOk.textLength = strlen(okTxt);
++    messageStore.addLiveMessage(newerOk);
++
++    graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::CHANNEL, 0, 0);
++    graphics::menuHandler::messageResponseMenu();
++    TEST_ASSERT_EQUAL_UINT8(3, graphics::NotificationRenderer::alertBannerOptions);
++
++    // New TIMEOUT Ch 0 message followed by an incoming message from parent -> STILL offers Resend Failed!
++    StoredMessage newTimeout = oldFail;
++    newTimeout.timestamp = 1700000320;
++    newTimeout.ackStatus = AckStatus::TIMEOUT;
++    const char *toTxt = "Timed out msg";
++    newTimeout.textOffset = MessageStore::storeText(toTxt, strlen(toTxt));
++    newTimeout.textLength = strlen(toTxt);
++    messageStore.addLiveMessage(newTimeout);
++
++    StoredMessage incoming;
++    incoming.timestamp = 1700000330;
++    incoming.sender = 0x22222222;
++    incoming.channelIndex = 0;
++    incoming.dest = NODENUM_BROADCAST;
++    incoming.type = MessageType::BROADCAST;
++    incoming.ackStatus = AckStatus::NONE;
++    const char *inTxt = "Where are you?";
++    incoming.textOffset = MessageStore::storeText(inTxt, strlen(inTxt));
++    incoming.textLength = strlen(inTxt);
++    messageStore.addLiveMessage(incoming);
++
++    graphics::menuHandler::messageResponseMenu();
++    TEST_ASSERT_EQUAL_UINT8(4, graphics::NotificationRenderer::alertBannerOptions);
++    TEST_ASSERT_EQUAL_STRING("Resend Failed", graphics::NotificationRenderer::optionsArrayPtr[2]);
++
++    // Boundary guards: null, empty, and DISABLED state must safely no-op
++    testCanned->resendTextToPrimary(nullptr);
++    testCanned->resendTextToPrimary("");
++    TEST_ASSERT_FALSE(testCanned->isSendingOrDisabled());
++    KidlockTestShim::setRunState(*testCanned, CANNED_MESSAGE_RUN_STATE_DISABLED);
++    testCanned->resendTextToPrimary("Should not wake disabled module");
++    TEST_ASSERT_EQUAL(CANNED_MESSAGE_RUN_STATE_DISABLED, KidlockTestShim::getRunState(*testCanned));
++    TEST_ASSERT_EQUAL_INT(0, testRouter->sendCount);
++    KidlockTestShim::setRunState(*testCanned, CANNED_MESSAGE_RUN_STATE_INACTIVE);
++}
++
 +void test_firmware_version_has_kidlock_tag_and_fits_protobuf_and_ios_parser()
 +{
 +    const char *ver = optstr(APP_VERSION);
@@ -1738,6 +2026,9 @@ index 0000000..be91d69
 +    RUN_TEST(test_handle_menu_switch_blocks_every_forbidden_settings_menu);
 +    RUN_TEST(test_send_text_never_sets_pki_even_if_rogue_broadcast_node_in_nodedb);
 +    RUN_TEST(test_run_once_action_select_with_negative_index_is_safe);
++    RUN_TEST(test_resend_failed_appears_and_resends_to_channel_0);
++    RUN_TEST(test_resend_failed_ignores_dm_secondary_and_direct_view);
++    RUN_TEST(test_resend_failed_stale_shadow_and_boundary_guards);
 +    RUN_TEST(test_firmware_version_has_kidlock_tag_and_fits_protobuf_and_ios_parser);
 +
 +    const char *dumpDir = getenv("KIDLOCK_DUMP_SCREENSHOTS");

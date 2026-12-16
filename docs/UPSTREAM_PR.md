@@ -43,7 +43,7 @@ Submitting one monolithic "kid-lock" PR with custom version suffixes is unlikely
 | File in `patches/meshtastic-kidlock-v2.7.26.patch` | Upstream Target | Notes |
 | --- | --- | --- |
 | `src/graphics/Screen.h`, `src/graphics/Screen.cpp` | **PR #1** | Replace `#ifdef MESHTASTIC_KIDLOCK` with runtime `config.security.is_managed` check (or helper `isUiLocked()`). |
-| `src/graphics/draw/MenuHandler.cpp` | **PR #1** (mute/delete/E-Ink) & **PR #2** (`replyMenu` ch0) | Split cleanly along menu vs. reply-target lines. |
+| `src/graphics/draw/MenuHandler.cpp` | **PR #1** (mute/delete/E-Ink) & **PR #2** (`replyMenu` ch0, `Resend Failed`) | Split cleanly along menu vs. messaging lines (`Resend Failed` on failed `X` messages is also independently useful upstream). |
 | `src/input/InputBroker.cpp`, `src/input/ExpressLRSFiveWay.cpp` | **PR #1** | Check `config.security.is_managed` dynamically in `SystemCommandsModule` and `ExpressLRSFiveWay` (since `InputBroker::Init()` runs at boot before remote admin could toggle `is_managed`). |
 | `src/modules/SystemCommandsModule.cpp` | **PR #1** | Runtime check on `config.security.is_managed` handles boot-time AND live remote toggles cleanly. |
 | `src/modules/CannedMessageModule.h`, `src/modules/CannedMessageModule.cpp` | **PR #2** | Primary-channel send clamp + OOB guard on `currentMessageIndex` (the OOB guard is independently worth upstreaming as a bugfix). |

@@ -308,6 +308,7 @@ def check_markers(label, blob):
         assert b"Ver: %.*s-kidlock\x00" in blob, f"Missing OLED kidlock version format in {label}"
         assert b"Settings locked\x00" in blob, f"Missing Settings locked in {label}"
         assert b"Send to #%s\x00" in blob, f"Missing Send to #%s in {label}"
+        assert b"Resend Failed\x00" in blob, f"Missing Resend Failed in {label}"
         assert b"[Select Destination]\x00" not in blob, f"Unexpected [Select Destination] in {label}"
         assert b"Mute Channel\x00" not in blob, f"Unexpected Mute Channel in {label}"
         assert b"Bluetooth Toggle\x00" not in blob, f"Unexpected Bluetooth Toggle in {label}"

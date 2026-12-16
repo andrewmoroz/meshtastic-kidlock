@@ -167,6 +167,7 @@ jobs:
           assert b"2.7.26.kidlock\x00" not in blob, "Unexpected kidlock tag in stock ELF"
           assert b"[Select Destination]\x00" in blob, "Missing stock Select Destination"
           assert b"Settings locked\x00" not in blob, "Unexpected Settings locked in stock ELF"
+          assert b"Resend Failed\x00" not in blob, "Unexpected Resend Failed in stock ELF"
           print("STOCK_DUAL_COMPILE_VERIFIED_OK")
           PYEOF
           rm -rf /tmp/pio-stock
