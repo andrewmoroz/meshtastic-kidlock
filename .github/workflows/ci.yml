@@ -62,10 +62,27 @@ jobs:
       - name: Install PlatformIO
         run: pip install --upgrade platformio
 
-      - name: Verify build.sh syntax (Bash)
+      - name: Verify build.sh syntax & workflow heredoc hygiene
         run: |
           bash -n build.sh
           bash ./build.sh --list-boards
+          python3 - <<'PYEOF'
+          import pathlib, re
+          for wf in sorted(pathlib.Path(".github/workflows").glob("*.yml")):
+              in_heredoc = False
+              for lineno, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
+                  if re.search(r"<<\s*EOF\s*$", line):
+                      in_heredoc = True
+                      continue
+                  if in_heredoc:
+                      if line.strip() == "EOF":
+                          in_heredoc = False
+                          continue
+                      assert not re.search(r"(?<!\\)`", line), f"{wf}:{lineno}: unescaped backtick in <<EOF: {line}"
+                      assert not re.search(r"\]\((?!https?://|\$\{GITHUB_SERVER_URL\}|#)[^)]+\)", line), \
+                          f"{wf}:{lineno}: relative Markdown link in <<EOF: {line}"
+          print("WORKFLOW_HEREDOC_HYGIENE_OK")
+          PYEOF
 
       - name: Clone Meshtastic tag and apply patch
         run: |

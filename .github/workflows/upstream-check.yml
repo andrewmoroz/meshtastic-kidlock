@@ -39,11 +39,15 @@ jobs:
           else
             UPSTREAM_TAG="$(gh api repos/meshtastic/firmware/releases/latest --jq '.tag_name')"
           fi
+          if ! [[ "$UPSTREAM_TAG" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+            echo "Error: Invalid upstream tag: $UPSTREAM_TAG" >&2
+            exit 2
+          fi
           echo "upstream_tag=$UPSTREAM_TAG" >> "$GITHUB_OUTPUT"
           echo "Testing $PATCH_FILE against meshtastic/firmware @ $UPSTREAM_TAG (pinned: $PINNED_TAG)"
 
           rm -rf /tmp/meshtastic-upstream
-          git clone --depth 1 --branch "$UPSTREAM_TAG" https://github.com/meshtastic/firmware.git /tmp/meshtastic-upstream
+          git clone --depth 1 --branch "$UPSTREAM_TAG" -- https://github.com/meshtastic/firmware.git /tmp/meshtastic-upstream
 
           set +e
           git -C /tmp/meshtastic-upstream apply --check "$GITHUB_WORKSPACE/$PATCH_FILE" > /tmp/apply.log 2>&1
@@ -89,7 +93,7 @@ jobs:
           \`\`\`
 
           ### Next Steps
-          See [\`docs/UPSTREAM_PR.md\`](docs/UPSTREAM_PR.md) for the rebase and verification commands:
+          See [\`docs/UPSTREAM_PR.md\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/main/docs/UPSTREAM_PR.md) for the rebase and verification commands:
           \`\`\`bash
           ./build.sh --tag ${UPSTREAM_TAG} --check-only
           \`\`\`
