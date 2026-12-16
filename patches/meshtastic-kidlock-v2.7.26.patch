@@ -202,7 +202,7 @@ index 6472f3e..46a698c 100644
          if (lastDot != nullptr) {
              *lastDot = '\0';
 diff --git a/src/graphics/draw/MenuHandler.cpp b/src/graphics/draw/MenuHandler.cpp
-index 812d457..b53e975 100644
+index 812d457..1364d06 100644
 --- a/src/graphics/draw/MenuHandler.cpp
 +++ b/src/graphics/draw/MenuHandler.cpp
 @@ -36,6 +36,31 @@ namespace graphics
@@ -323,7 +323,7 @@ index 812d457..b53e975 100644
  
      bannerOptions.optionsArrayPtr = optionsArray;
      bannerOptions.optionsEnumPtr = optionsEnumArray;
-@@ -656,7 +713,12 @@ void menuHandler::replyMenu()
+@@ -656,7 +713,13 @@ void menuHandler::replyMenu()
  
          // Preset reply
          if (selected == ReplyPreset) {
@@ -332,12 +332,13 @@ index 812d457..b53e975 100644
 +            (void)mode;
 +            (void)ch;
 +            (void)peer;
-+            cannedMessageModule->LaunchWithDestination(NODENUM_BROADCAST, 0);
++            if (cannedMessageModule)
++                cannedMessageModule->LaunchWithDestination(NODENUM_BROADCAST, 0);
 +#else
              if (mode == graphics::MessageRenderer::ThreadMode::CHANNEL) {
                  cannedMessageModule->LaunchWithDestination(NODENUM_BROADCAST, ch);
  
-@@ -671,13 +733,18 @@ void menuHandler::replyMenu()
+@@ -671,13 +734,19 @@ void menuHandler::replyMenu()
                      cannedMessageModule->LaunchWithDestination(devicestate.rx_text_message.from);
                  }
              }
@@ -353,12 +354,13 @@ index 812d457..b53e975 100644
 +            (void)mode;
 +            (void)ch;
 +            (void)peer;
-+            cannedMessageModule->LaunchFreetextWithDestination(NODENUM_BROADCAST, 0);
++            if (cannedMessageModule)
++                cannedMessageModule->LaunchFreetextWithDestination(NODENUM_BROADCAST, 0);
 +#else
              if (mode == graphics::MessageRenderer::ThreadMode::CHANNEL) {
                  cannedMessageModule->LaunchFreetextWithDestination(NODENUM_BROADCAST, ch);
  
-@@ -692,7 +759,7 @@ void menuHandler::replyMenu()
+@@ -692,7 +761,7 @@ void menuHandler::replyMenu()
                      cannedMessageModule->LaunchFreetextWithDestination(devicestate.rx_text_message.from);
                  }
              }
@@ -367,7 +369,7 @@ index 812d457..b53e975 100644
              return;
          }
      };
-@@ -974,7 +1041,9 @@ void menuHandler::homeBaseMenu()
+@@ -974,7 +1043,9 @@ void menuHandler::homeBaseMenu()
                  uiconfig.screen_brightness = 1;
                  digitalWrite(PIN_EINK_EN, HIGH);
              }
@@ -377,7 +379,7 @@ index 812d457..b53e975 100644
  #elif defined(PCA_PIN_EINK_EN)
              if (uiconfig.screen_brightness > 0) {
                  uiconfig.screen_brightness = 0;
-@@ -983,7 +1052,9 @@ void menuHandler::homeBaseMenu()
+@@ -983,7 +1054,9 @@ void menuHandler::homeBaseMenu()
                  uiconfig.screen_brightness = 1;
                  io.digitalWrite(PCA_PIN_EINK_EN, HIGH);
              }
@@ -387,17 +389,20 @@ index 812d457..b53e975 100644
  #endif
          } else if (selected == Sleep) {
              screen->setOn(false);
-@@ -2657,6 +2728,30 @@ void menuHandler::handleMenuSwitch(OLEDDisplay *display)
+@@ -2657,6 +2730,33 @@ void menuHandler::handleMenuSwitch(OLEDDisplay *display)
  {
      if (menuQueue != MenuNone)
          test_count = 0;
 +#ifdef MESHTASTIC_KIDLOCK
 +    (void)display;
-+    switch (menuQueue) {
++    const screenMenus queued = menuQueue;
++    menuQueue = MenuNone;
++    switch (queued) {
 +    case MenuNone:
 +        break;
 +    case ThrottleMessage:
-+        screen->showSimpleBanner("Too Many Attempts\nTry again in 60 seconds.", 5000);
++        if (screen)
++            screen->showSimpleBanner("Too Many Attempts\nTry again in 60 seconds.", 5000);
 +        break;
 +    case MessageResponseMenu:
 +        messageResponseMenu();
@@ -409,10 +414,10 @@ index 812d457..b53e975 100644
 +        messageViewModeMenu();
 +        break;
 +    default:
-+        screen->showSimpleBanner("Settings locked", 2000);
++        if (screen)
++            screen->showSimpleBanner("Settings locked", 2000);
 +        break;
 +    }
-+    menuQueue = MenuNone;
 +    return;
 +#endif
      switch (menuQueue) {
@@ -483,7 +488,7 @@ index c84eb2c..b98b8c7 100644
      }
  #endif
 diff --git a/src/modules/CannedMessageModule.cpp b/src/modules/CannedMessageModule.cpp
-index 7d52893..d0446fd 100644
+index 7d52893..c06e359 100644
 --- a/src/modules/CannedMessageModule.cpp
 +++ b/src/modules/CannedMessageModule.cpp
 @@ -82,18 +82,27 @@ void CannedMessageModule::LaunchWithDestination(NodeNum newDest, uint8_t newChan
@@ -570,12 +575,16 @@ index 7d52893..d0446fd 100644
  #if defined(USE_VIRTUAL_KEYBOARD)
      // Add a "Free Text" entry at the top if using a touch screen virtual keyboard
      tempMessages[tempCount++] = "[-- Free Text --]";
-@@ -436,9 +458,14 @@ int CannedMessageModule::handleInputEvent(const InputEvent *event)
+@@ -436,9 +458,18 @@ int CannedMessageModule::handleInputEvent(const InputEvent *event)
      switch (runState) {
      // Node/Channel destination selection mode: Handles character search, arrows, select, cancel, backspace
      case CANNED_MESSAGE_RUN_STATE_DESTINATION_SELECTION:
 +#ifdef MESHTASTIC_KIDLOCK
++        dest = NODENUM_BROADCAST;
++        channel = 0;
 +        updateState(CANNED_MESSAGE_RUN_STATE_ACTIVE, true);
++        if (screen)
++            screen->forceDisplay();
 +        return 1;
 +#else
          if (handleDestinationSelectionInput(event, isUp, isDown, isSelect))
@@ -585,7 +594,7 @@ index 7d52893..d0446fd 100644
  
      // Free text input mode: Handles character input, cancel, backspace, select, etc.
      case CANNED_MESSAGE_RUN_STATE_FREETEXT:
-@@ -461,6 +488,10 @@ int CannedMessageModule::handleInputEvent(const InputEvent *event)
+@@ -461,6 +492,10 @@ int CannedMessageModule::handleInputEvent(const InputEvent *event)
          }
          // Printable char (ASCII) opens free text compose
          if (event->kbchar >= 32 && event->kbchar <= 126) {
@@ -596,7 +605,7 @@ index 7d52893..d0446fd 100644
              updateState(CANNED_MESSAGE_RUN_STATE_FREETEXT, true);
              UIFrameEvent e;
              e.action = UIFrameEvent::Action::REGENERATE_FRAMESET;
-@@ -520,6 +551,10 @@ bool CannedMessageModule::isSelectEvent(const InputEvent *event)
+@@ -520,6 +555,10 @@ bool CannedMessageModule::isSelectEvent(const InputEvent *event)
  
  bool CannedMessageModule::handleTabSwitch(const InputEvent *event)
  {
@@ -607,7 +616,7 @@ index 7d52893..d0446fd 100644
      if (event->kbchar != 0x09)
          return false;
  
-@@ -539,6 +574,7 @@ bool CannedMessageModule::handleTabSwitch(const InputEvent *event)
+@@ -539,6 +578,7 @@ bool CannedMessageModule::handleTabSwitch(const InputEvent *event)
      notifyObservers(&e);
      screen->forceDisplay();
      return true;
@@ -615,7 +624,7 @@ index 7d52893..d0446fd 100644
  }
  
  int CannedMessageModule::handleDestinationSelectionInput(const InputEvent *event, bool isUp, bool isDown, bool isSelect)
-@@ -701,8 +737,13 @@ bool CannedMessageModule::handleMessageSelectorInput(const InputEvent *event, bo
+@@ -701,8 +741,13 @@ bool CannedMessageModule::handleMessageSelectorInput(const InputEvent *event, bo
          updateState(CANNED_MESSAGE_RUN_STATE_ACTION_DOWN);
          handled = true;
      } else if (isSelect) {
@@ -629,7 +638,7 @@ index 7d52893..d0446fd 100644
          // [Select Destination] triggers destination selection UI
          if (strcmp(current, "[Select Destination]") == 0) {
              returnToCannedList = true;
-@@ -713,6 +754,7 @@ bool CannedMessageModule::handleMessageSelectorInput(const InputEvent *event, bo
+@@ -713,6 +758,7 @@ bool CannedMessageModule::handleMessageSelectorInput(const InputEvent *event, bo
              screen->forceDisplay();
              return true;
          }
@@ -637,7 +646,7 @@ index 7d52893..d0446fd 100644
  
          // [Exit] returns to the main/inactive screen
          if (strcmp(current, "[Exit]") == 0) {
-@@ -1035,8 +1077,36 @@ int CannedMessageModule::handleEmotePickerInput(const InputEvent *event)
+@@ -1035,8 +1081,37 @@ int CannedMessageModule::handleEmotePickerInput(const InputEvent *event)
      return 0;
  }
  
@@ -661,7 +670,8 @@ index 7d52893..d0446fd 100644
 +    this->cursor = len;
 +    this->payload = CANNED_MESSAGE_RUN_STATE_FREETEXT;
 +    this->updateState(CANNED_MESSAGE_RUN_STATE_SENDING_ACTIVE);
-+    this->setIntervalFromNow(50);
++    // Defer to the next cooperative mainController tick so NotificationRenderer::resetBanner() unwinds first
++    this->setIntervalFromNow(0);
 +}
 +#endif
 +
@@ -674,7 +684,7 @@ index 7d52893..d0446fd 100644
      lastDest = dest;
      lastChannel = channel;
      lastDestSet = true;
-@@ -1050,6 +1120,9 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+@@ -1050,6 +1125,9 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
      this->lastSentNode = dest;
      this->incoming = dest;
  
@@ -684,7 +694,7 @@ index 7d52893..d0446fd 100644
      // Manually find the node by number to check PKI capability
      meshtastic_NodeInfoLite *node = nullptr;
      size_t numMeshNodes = nodeDB->getNumMeshNodes();
-@@ -1066,6 +1139,7 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+@@ -1066,6 +1144,7 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
          p->pki_encrypted = true;
          p->channel = 0; // force PKI
      }
@@ -692,7 +702,7 @@ index 7d52893..d0446fd 100644
  
      // Track this packet’s request ID for matching ACKs
      this->lastRequestId = p->id;
-@@ -1262,11 +1336,18 @@ int32_t CannedMessageModule::runOnce()
+@@ -1262,11 +1341,18 @@ int32_t CannedMessageModule::runOnce()
                  this->updateState(CANNED_MESSAGE_RUN_STATE_INACTIVE);
              }
          } else {
@@ -711,7 +721,7 @@ index 7d52893..d0446fd 100644
                  if (strcmp(this->messages[this->currentMessageIndex], "~") == 0) {
                      return INT32_MAX;
                  } else {
-@@ -1306,6 +1387,9 @@ int32_t CannedMessageModule::runOnce()
+@@ -1306,6 +1392,9 @@ int32_t CannedMessageModule::runOnce()
          // Only auto-highlight [Select Destination] if we’re ACTIVELY browsing,
          // not when coming back from a sent message.
          if (this->runState == CANNED_MESSAGE_RUN_STATE_ACTIVE) {
@@ -721,7 +731,7 @@ index 7d52893..d0446fd 100644
              int selectDestination = 0;
              for (int i = 0; i < this->messagesCount; ++i) {
                  if (strcmp(this->messages[i], "[Select Destination]") == 0) {
-@@ -1314,6 +1398,7 @@ int32_t CannedMessageModule::runOnce()
+@@ -1314,6 +1403,7 @@ int32_t CannedMessageModule::runOnce()
                  }
              }
              this->currentMessageIndex = selectDestination;
@@ -835,10 +845,10 @@ index 7e07414..9cfbda0 100644
          // No other input events handled here
 diff --git a/test/test_kidlock/test_main.cpp b/test/test_kidlock/test_main.cpp
 new file mode 100644
-index 0000000..42e4c9d
+index 0000000..40d4286
 --- /dev/null
 +++ b/test/test_kidlock/test_main.cpp
-@@ -0,0 +1,1217 @@
+@@ -0,0 +1,1220 @@
 +#include "MeshTypes.h"
 +#include "TestUtil.h"
 +#include <unity.h>
@@ -1295,11 +1305,14 @@ index 0000000..42e4c9d
 +    TEST_ASSERT_FALSE(KidlockTestShim::callTabSwitch(*testCanned, &tabEv));
 +    TEST_ASSERT_NOT_EQUAL(CANNED_MESSAGE_RUN_STATE_DESTINATION_SELECTION, KidlockTestShim::getRunState(*testCanned));
 +
++    KidlockTestShim::setDestAndChannel(*testCanned, 0x22222222, 5);
 +    KidlockTestShim::setRunState(*testCanned, CANNED_MESSAGE_RUN_STATE_DESTINATION_SELECTION);
 +    InputEvent selEv = {};
 +    selEv.inputEvent = INPUT_BROKER_SELECT;
 +    KidlockTestShim::callHandleInput(*testCanned, &selEv);
 +    TEST_ASSERT_EQUAL_INT(CANNED_MESSAGE_RUN_STATE_ACTIVE, KidlockTestShim::getRunState(*testCanned));
++    TEST_ASSERT_EQUAL_UINT32(NODENUM_BROADCAST, KidlockTestShim::getDest(*testCanned));
++    TEST_ASSERT_EQUAL_UINT8(0, KidlockTestShim::getChannel(*testCanned));
 +}
 +
 +void test_all_launch_paths_clamp_to_channel_0_broadcast()

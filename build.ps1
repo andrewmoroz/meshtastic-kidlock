@@ -79,11 +79,15 @@ $psi.RedirectStandardOutput = $true
 $psi.RedirectStandardError = $true
 
 $proc = [System.Diagnostics.Process]::Start($psi)
-$outTask = $proc.StandardOutput.ReadToEndAsync()
-$errTask = $proc.StandardError.ReadToEndAsync()
-$proc.WaitForExit()
-if ($outTask.Result) { Write-Host $outTask.Result.TrimEnd() }
-if ($errTask.Result) { Write-Warning $errTask.Result.TrimEnd() }
-if ($proc.ExitCode -ne 0) {
-    throw "WSL build.sh failed with exit code $($proc.ExitCode)"
+try {
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    $proc.WaitForExit()
+    if ($outTask.Result) { Write-Host $outTask.Result.TrimEnd() }
+    if ($errTask.Result) { Write-Warning $errTask.Result.TrimEnd() }
+    if ($proc.ExitCode -ne 0) {
+        throw "WSL build.sh failed with exit code $($proc.ExitCode)"
+    }
+} finally {
+    $proc.Dispose()
 }
