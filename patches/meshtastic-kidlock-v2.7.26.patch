@@ -488,7 +488,7 @@ index c84eb2c..b98b8c7 100644
      }
  #endif
 diff --git a/src/modules/CannedMessageModule.cpp b/src/modules/CannedMessageModule.cpp
-index 7d52893..c06e359 100644
+index 7d52893..cd0e1ab 100644
 --- a/src/modules/CannedMessageModule.cpp
 +++ b/src/modules/CannedMessageModule.cpp
 @@ -82,18 +82,27 @@ void CannedMessageModule::LaunchWithDestination(NodeNum newDest, uint8_t newChan
@@ -646,7 +646,7 @@ index 7d52893..c06e359 100644
  
          // [Exit] returns to the main/inactive screen
          if (strcmp(current, "[Exit]") == 0) {
-@@ -1035,8 +1081,37 @@ int CannedMessageModule::handleEmotePickerInput(const InputEvent *event)
+@@ -1035,8 +1081,38 @@ int CannedMessageModule::handleEmotePickerInput(const InputEvent *event)
      return 0;
  }
  
@@ -668,7 +668,8 @@ index 7d52893..c06e359 100644
 +    this->channel = 0;
 +    this->freetext = safeBuf;
 +    this->cursor = len;
-+    this->payload = CANNED_MESSAGE_RUN_STATE_FREETEXT;
++    this->payload = 0;
++    this->pendingResend = true;
 +    this->updateState(CANNED_MESSAGE_RUN_STATE_SENDING_ACTIVE);
 +    // Defer to the next cooperative mainController tick so NotificationRenderer::resetBanner() unwinds first
 +    this->setIntervalFromNow(0);
@@ -684,7 +685,7 @@ index 7d52893..c06e359 100644
      lastDest = dest;
      lastChannel = channel;
      lastDestSet = true;
-@@ -1050,6 +1125,9 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+@@ -1050,6 +1126,9 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
      this->lastSentNode = dest;
      this->incoming = dest;
  
@@ -694,7 +695,7 @@ index 7d52893..c06e359 100644
      // Manually find the node by number to check PKI capability
      meshtastic_NodeInfoLite *node = nullptr;
      size_t numMeshNodes = nodeDB->getNumMeshNodes();
-@@ -1066,6 +1144,7 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+@@ -1066,6 +1145,7 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
          p->pki_encrypted = true;
          p->channel = 0; // force PKI
      }
@@ -702,7 +703,31 @@ index 7d52893..c06e359 100644
  
      // Track this packet’s request ID for matching ACKs
      this->lastRequestId = p->id;
-@@ -1262,11 +1341,18 @@ int32_t CannedMessageModule::runOnce()
+@@ -1168,6 +1248,23 @@ int32_t CannedMessageModule::runOnce()
+         return INT32_MAX;
+     }
+ 
++#ifdef MESHTASTIC_KIDLOCK
++    // Handle deferred 1-click Resend Failed without emitting REGENERATE_FRAMESET (keeps focus on TextMessage)
++    if (this->pendingResend) {
++        this->pendingResend = false;
++        if (this->freetext.length() > 0) {
++            sendText(NODENUM_BROADCAST, 0, this->freetext.c_str(), true);
++            this->payload = 0; // Clear sendText's wantReplies flag so the 2s tick cleanly returns to INACTIVE
++        } else {
++            this->updateState(CANNED_MESSAGE_RUN_STATE_INACTIVE);
++        }
++        this->currentMessageIndex = -1;
++        this->freetext = "";
++        this->cursor = 0;
++        return 2000;
++    }
++#endif
++
+     // Handle delayed virtual keyboard message sending
+     if (this->runState == CANNED_MESSAGE_RUN_STATE_SENDING_ACTIVE && this->payload == CANNED_MESSAGE_RUN_STATE_FREETEXT) {
+         // Virtual keyboard message sending case - text was not empty
+@@ -1262,11 +1359,18 @@ int32_t CannedMessageModule::runOnce()
                  this->updateState(CANNED_MESSAGE_RUN_STATE_INACTIVE);
              }
          } else {
@@ -721,7 +746,7 @@ index 7d52893..c06e359 100644
                  if (strcmp(this->messages[this->currentMessageIndex], "~") == 0) {
                      return INT32_MAX;
                  } else {
-@@ -1306,6 +1392,9 @@ int32_t CannedMessageModule::runOnce()
+@@ -1306,6 +1410,9 @@ int32_t CannedMessageModule::runOnce()
          // Only auto-highlight [Select Destination] if we’re ACTIVELY browsing,
          // not when coming back from a sent message.
          if (this->runState == CANNED_MESSAGE_RUN_STATE_ACTIVE) {
@@ -731,7 +756,7 @@ index 7d52893..c06e359 100644
              int selectDestination = 0;
              for (int i = 0; i < this->messagesCount; ++i) {
                  if (strcmp(this->messages[i], "[Select Destination]") == 0) {
-@@ -1314,6 +1403,7 @@ int32_t CannedMessageModule::runOnce()
+@@ -1314,6 +1421,7 @@ int32_t CannedMessageModule::runOnce()
                  }
              }
              this->currentMessageIndex = selectDestination;
@@ -740,10 +765,10 @@ index 7d52893..c06e359 100644
          }
      } else if (this->runState == CANNED_MESSAGE_RUN_STATE_ACTION_UP) {
 diff --git a/src/modules/CannedMessageModule.h b/src/modules/CannedMessageModule.h
-index f6cb4d0..f18fa32 100644
+index f6cb4d0..e7aff8b 100644
 --- a/src/modules/CannedMessageModule.h
 +++ b/src/modules/CannedMessageModule.h
-@@ -52,11 +52,21 @@ struct NodeEntry {
+@@ -52,11 +52,22 @@ struct NodeEntry {
  class CannedMessageModule : public SinglePortModule, public Observable<const UIFrameEvent *>, private concurrency::OSThread
  {
    public:
@@ -758,13 +783,24 @@ index f6cb4d0..f18fa32 100644
 +#ifdef MESHTASTIC_KIDLOCK
 +    bool isSendingOrDisabled() const
 +    {
-+        return runState == CANNED_MESSAGE_RUN_STATE_SENDING_ACTIVE || runState == CANNED_MESSAGE_RUN_STATE_DISABLED;
++        return pendingResend || runState == CANNED_MESSAGE_RUN_STATE_SENDING_ACTIVE ||
++               runState == CANNED_MESSAGE_RUN_STATE_DISABLED;
 +    }
 +    void resendTextToPrimary(const char *message);
 +#endif
  
      // === Emote Picker navigation ===
      int emotePickerIndex = 0; // Tracks currently selected emote in the picker
+@@ -169,6 +180,9 @@ class CannedMessageModule : public SinglePortModule, public Observable<const UIF
+ 
+     // === State Tracking ===
+     cannedMessageModuleRunState runState = CANNED_MESSAGE_RUN_STATE_INACTIVE;
++#ifdef MESHTASTIC_KIDLOCK
++    bool pendingResend = false;
++#endif
+     char highlight = 0x00;
+     char payload = 0x00;
+     unsigned int cursor = 0;
 diff --git a/src/modules/SystemCommandsModule.cpp b/src/modules/SystemCommandsModule.cpp
 index 7e07414..9cfbda0 100644
 --- a/src/modules/SystemCommandsModule.cpp
@@ -845,10 +881,10 @@ index 7e07414..9cfbda0 100644
          // No other input events handled here
 diff --git a/test/test_kidlock/test_main.cpp b/test/test_kidlock/test_main.cpp
 new file mode 100644
-index 0000000..40d4286
+index 0000000..fa80d8f
 --- /dev/null
 +++ b/test/test_kidlock/test_main.cpp
-@@ -0,0 +1,1220 @@
+@@ -0,0 +1,1241 @@
 +#include "MeshTypes.h"
 +#include "TestUtil.h"
 +#include <unity.h>
@@ -1755,8 +1791,29 @@ index 0000000..40d4286
 +    graphics::menuHandler::messageResponseMenu();
 +    TEST_ASSERT_EQUAL_UINT8(3, graphics::NotificationRenderer::alertBannerOptions);
 +
-+    // Run delayed send via CannedMessageModule::runOnce()
++    // Observe UIFrameEvent emissions during deferred resend: must switch to TextMessage and NEVER emit REGENERATE_FRAMESET
++    struct FrameEventSpy {
++        int switchToTextCount = 0;
++        int regenFramesetCount = 0;
++        int onEvent(const UIFrameEvent *ev)
++        {
++            if (ev) {
++                if (ev->action == UIFrameEvent::Action::SWITCH_TO_TEXTMESSAGE)
++                    switchToTextCount++;
++                else if (ev->action == UIFrameEvent::Action::REGENERATE_FRAMESET)
++                    regenFramesetCount++;
++            }
++            return 0;
++        }
++    } spy;
++    CallbackObserver<FrameEventSpy, const UIFrameEvent *> spyObs(&spy, &FrameEventSpy::onEvent);
++    spyObs.observe(testCanned);
++
++    // Run deferred next-tick send via CannedMessageModule::runOnce()
 +    KidlockTestShim::callRunOnce(*testCanned);
++    spyObs.unobserve(testCanned);
++    TEST_ASSERT_EQUAL_INT(1, spy.switchToTextCount);
++    TEST_ASSERT_EQUAL_INT(0, spy.regenFramesetCount);
 +    TEST_ASSERT_EQUAL_INT(1, testRouter->sendCount);
 +    TEST_ASSERT_EQUAL_UINT32(NODENUM_BROADCAST, testRouter->lastTo);
 +    TEST_ASSERT_EQUAL_UINT8(0, testRouter->lastCh);
