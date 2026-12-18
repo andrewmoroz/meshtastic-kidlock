@@ -1,4 +1,4 @@
-name: Release — Automated 11-Board Prebuilt Firmware
+name: Release - Automated 11-Board Prebuilt Firmware
 
 on:
   push:
@@ -55,6 +55,17 @@ jobs:
             REL_TAG="$REF_NAME"
             PRE="false"
           fi
+          if ! [[ "$MESH_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([._+-][A-Za-z0-9][A-Za-z0-9._+-]*)?$ ]]; then
+            echo "Error: Invalid meshtastic_tag: $MESH_TAG" >&2
+            exit 2
+          fi
+          if ! [[ "$REL_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]]; then
+            echo "Error: Invalid release_tag: $REL_TAG" >&2
+            exit 2
+          fi
+          if [ "$PRE" != "true" ]; then
+            PRE="false"
+          fi
           echo "meshtastic_tag=$MESH_TAG" >> "$GITHUB_OUTPUT"
           echo "release_tag=$REL_TAG" >> "$GITHUB_OUTPUT"
           echo "prerelease=$PRE" >> "$GITHUB_OUTPUT"
@@ -96,7 +107,7 @@ jobs:
         run: |
           mkdir -p "$HOME/src/meshtastic-kidlock"
           git clone --depth 1 --branch "$MESHTASTIC_TAG" --recurse-submodules --shallow-submodules \
-            https://github.com/meshtastic/firmware.git "$HOME/src/meshtastic-kidlock/firmware"
+            -- https://github.com/meshtastic/firmware.git "$HOME/src/meshtastic-kidlock/firmware"
           cd "$HOME/src/meshtastic-kidlock/firmware"
           git apply --check "$GITHUB_WORKSPACE/patches/meshtastic-kidlock-v2.7.26.patch"
           git apply "$GITHUB_WORKSPACE/patches/meshtastic-kidlock-v2.7.26.patch"
@@ -194,7 +205,8 @@ jobs:
           MESHTASTIC_TAG: ${{ needs.resolve-meta.outputs.meshtastic_tag }}
           RELEASE_TAG: ${{ needs.resolve-meta.outputs.release_tag }}
         run: |
-          SHORT_VER="$(echo "$MESHTASTIC_TAG" | sed -E 's/^v?([0-9]+\.[0-9]+\.[0-9]+).*/\1/')"
+          SHORT_VER="$(printf '%s\n' "$MESHTASTIC_TAG" | sed -nE 's/^v?([0-9]+\.[0-9]+\.[0-9]+).*/\1/p')"
+          [ -n "$SHORT_VER" ] || { echo "Error: Could not parse MAJOR.MINOR.PATCH from tag: $MESHTASTIC_TAG" >&2; exit 2; }
           cd dist
           shopt -s nullglob
           raw_files=(firmware-*.uf2 firmware-*-ota.zip firmware-*.bin firmware-*.hex littlefs-*.bin)
@@ -213,11 +225,11 @@ jobs:
           * On-device OLED/E-Ink/TFT \`System\` screen: **\`Ver: ${SHORT_VER}-kidlock\`**.
 
           ### Included Prebuilt Boards (11 Targets)
-          * **nRF52840 (UF2 + OTA ZIP):** \`muzi-base\`, \`rak4631\`, \`t-echo\` (BaseUI E-Ink), \`seeed_wio_tracker_L1\`, \`heltec-mesh-node-t114\`, \`tracker-t1000-e\` (headless — button lock only)
+          * **nRF52840 (UF2 + OTA ZIP):** \`muzi-base\`, \`rak4631\`, \`t-echo\` (BaseUI E-Ink), \`seeed_wio_tracker_L1\`, \`heltec-mesh-node-t114\`, \`tracker-t1000-e\` (headless - button lock only)
           * **ESP32-S3 / ESP32 (\`.factory.bin\` + \`.bin\` + \`littlefs\`):** \`heltec-v3\`, \`tbeam\`, \`t-deck\` (BaseUI QWERTY), \`heltec-wireless-tracker\`
           * **RP2040 (UF2):** \`pico\`
 
-          > **Hardware Testing Status:** Physically tested on **\`muzi-base\`** (Muzi Works SuperBase). The other 10 targets are compile-, ELF-disassembly-, and simulator-verified — community hardware reports are welcome.
+          > **Hardware Testing Status:** Physically tested on **\`muzi-base\`** (Muzi Works SuperBase). The other 10 targets are compile-, ELF-disassembly-, and simulator-verified - community hardware reports are welcome.
 
           > **Note:** Pair this firmware with [Two-Layer Lock](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/main/docs/TWO_LAYER_LOCK.md) (Fixed Bluetooth PIN or Managed Mode + Admin Key) so unauthorized phones cannot pair over Bluetooth.
 
@@ -248,15 +260,20 @@ jobs:
           RELEASE_TAG: ${{ needs.resolve-meta.outputs.release_tag }}
           PRERELEASE: ${{ needs.resolve-meta.outputs.prerelease }}
         run: |
+          PRE_BOOL="false"
+          if [ "$PRERELEASE" = "true" ]; then
+            PRE_BOOL="true"
+          fi
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" dist/* --clobber
             gh release edit "$RELEASE_TAG" \
               --target "$GITHUB_SHA" \
               --title "Meshtastic Kid-Lock ${RELEASE_TAG}" \
-              --notes-file /tmp/release-notes.md
+              --notes-file /tmp/release-notes.md \
+              --prerelease="$PRE_BOOL"
           else
             PRE_FLAG=""
-            if [ "$PRERELEASE" = "true" ]; then
+            if [ "$PRE_BOOL" = "true" ]; then
               PRE_FLAG="--prerelease"
             fi
             # shellcheck disable=SC2086

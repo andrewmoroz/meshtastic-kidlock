@@ -16,7 +16,7 @@
 | Change LoRa preset / region / channel on device | **Blocked** (`Settings locked`) | **Blocked** | **Blocked** |
 | Mute channel / delete messages on device | **Blocked** (compiled out) | **Blocked** | **Blocked** |
 | Send to secondary channels or DMs on device | **Blocked** (clamped to Ch 0) | **Blocked** | **Blocked** |
-| Hold button 4–5 seconds to power off / factory reset | **Blocked** | **Blocked** | **Blocked** |
+| Hold button 4-5 seconds to power off / factory reset | **Blocked** | **Blocked** | **Blocked** |
 | Pair an unauthorized phone over Bluetooth | Allowed if screen PIN is read | **Blocked** (secret 6-digit PIN) | **Blocked** (local admin rejected; BLE optional) |
 | Edit settings over USB-C (`meshtastic` CLI / Web) | Allowed | Allowed | **Blocked** (`is_managed` ignores local USB/BLE admin, `mp.from == 0`) |
 | Parent edits canned messages / channels | Easy via BLE or USB | Easy via BLE (with PIN) or USB | Over LoRa via parent's PKI Admin Key |
@@ -30,7 +30,7 @@ Best when you want **fast, zero-friction parent administration** from your phone
 
 ### Via Meshtastic App (iOS / Android)
 1. Pair your **parent phone** to the node first.
-2. Go to **Settings → Bluetooth**:
+2. Go to **Settings -> Bluetooth**:
    * **Enabled:** `ON`
    * **Pairing Mode:** **`Fixed PIN`** *(replaces `Random PIN`, which shows the code on the screen)*
    * **Fixed PIN:** Set a **non-default 6-digit PIN** between `100000` and `999999` (do **not** leave Meshtastic's default `123456`, and avoid leading zeros because `fixed_pin` is stored as an unsigned integer).
@@ -56,8 +56,8 @@ In Meshtastic firmware (`src/modules/AdminModule.cpp`), enabling `security.is_ma
 > [!CAUTION]
 > **Follow the exact step order below.** Do **not** set `security.is_managed = true` until you have **tested remote administration over LoRa** from your parent/admin node and backed up your parent node's private key. If you lose your admin key, recovery requires a full flash/NVS factory erase.
 
-### Step 1 — Read & Back Up Your Parent/Admin Node's Keys
-Connect your **parent (admin) node** via USB-C (or inspect **Settings → Security** in the app):
+### Step 1 - Read & Back Up Your Parent/Admin Node's Keys
+Connect your **parent (admin) node** via USB-C (or inspect **Settings -> Security** in the app):
 ```bash
 # Public key (you will paste this into the child node's admin_key)
 meshtastic --get security.public_key
@@ -66,32 +66,32 @@ meshtastic --get security.public_key
 meshtastic --get security.private_key
 ```
 
-### Step 2 — Provision `admin_key` on the Child Node (Do NOT Enable `is_managed` Yet)
+### Step 2 - Provision `admin_key` on the Child Node (Do NOT Enable `is_managed` Yet)
 Connect the **child node** via USB-C (or BLE):
 ```bash
 meshtastic --set security.admin_key "base64:<PASTE_PARENT_PUBLIC_KEY>"
 ```
-*(You can configure up to 3 `admin_key` entries — e.g., Mom's node + Dad's node — for redundancy so losing one parent radio never locks you out. In `AdminModule.cpp`, Meshtastic automatically refuses `is_managed = true` unless at least one 32-byte `admin_key` is stored.)*
+*(You can configure up to 3 `admin_key` entries - e.g., Mom's node + Dad's node - for redundancy so losing one parent radio never locks you out. In `AdminModule.cpp`, Meshtastic automatically refuses `is_managed = true` unless at least one 32-byte `admin_key` is stored.)*
 
-### Step 3 — Verify Remote Admin Works Over LoRa FIRST
+### Step 3 - Verify Remote Admin Works Over LoRa FIRST
 Disconnect the child node from USB, connect your **parent node** (app or CLI), and run a read-only remote query against the child node's hex ID (e.g., `!a1b2c3d4`):
 ```bash
-meshtastic --dest !a1b2c3d4 --get lora
+meshtastic --dest '!a1b2c3d4' --get lora
 ```
 **Stop here until this command returns the child node's LoRa configuration.** Confirm both nodes are on the same primary channel/LoRa preset and have exchanged NodeInfo/public keys over the mesh.
 
-### Step 4 — Enable Managed Mode (and Optionally Disable Bluetooth)
+### Step 4 - Enable Managed Mode (and Optionally Disable Bluetooth)
 Once remote admin is verified working, enable `is_managed` on the child node (either remotely from the parent node or one final time over USB):
 ```bash
-# Run from parent node remotely (recommended — proves remote write works too):
-meshtastic --dest !a1b2c3d4 --set security.is_managed true
+# Run from parent node remotely (recommended - proves remote write works too):
+meshtastic --dest '!a1b2c3d4' --set security.is_managed true
 
 # Optional: disable Bluetooth completely if the child never connects a phone
-meshtastic --dest !a1b2c3d4 --set bluetooth.enabled false
+meshtastic --dest '!a1b2c3d4' --set bluetooth.enabled false
 ```
 
-### Step 5 — Confirm Local Lockdown
-Try changing a harmless setting locally on the child node over USB or Bluetooth — the firmware logs `Ignore local admin payload because is_managed` and rejects the write. Remote changes from your parent node (`--dest !a1b2c3d4`) continue working normally.
+### Step 5 - Confirm Local Lockdown
+Try changing a harmless setting locally on the child node over USB or Bluetooth; the firmware logs `Ignore local admin payload because is_managed` and rejects the write. Remote changes from your parent node (`--dest '!a1b2c3d4'`) continue working normally.
 
 ---
 
@@ -114,7 +114,7 @@ Standard firmware updates (`.uf2` drag-and-drop or OTA) **preserve NVS / LittleF
 ## Physical Hardware Caveats
 
 Software firmware locks cannot override physical board wiring:
-* **Switchless boards (power-off note):** Because `MESHTASTIC_KIDLOCK` disables button-triggered software shutdown everywhere, sealed or cased boards without a physical power switch (such as **T-Echo**, **SenseCAP T1000-E**, future **Mesh-Tracker X1**, or enclosed **Heltec V3 / RAK4631**) should be powered off from the parent's **Meshtastic app** or CLI (`meshtastic --shutdown` / remote `--dest !<id> --shutdown`).
+* **Switchless boards (power-off note):** Because `MESHTASTIC_KIDLOCK` disables button-triggered software shutdown everywhere, sealed or cased boards without a physical power switch (such as **T-Echo**, **SenseCAP T1000-E**, future **Mesh-Tracker X1**, or enclosed **Heltec V3 / RAK4631**) should be powered off from the parent's **Meshtastic app** or CLI (`meshtastic --shutdown` / remote `--dest '!<id>' --shutdown`).
 * **Hardware power / GPS switches:** For example, the Muzi Works SuperBase has a physical 3-position side slide switch (**Top** = ON + GPS ON, **Middle** = ON + GPS OFF, **Bottom** = OFF).
 * **Hardware bootloader entry:** Double-clicking the recessed Reset button on nRF52840/RP2040 boards (or holding `BOOT` while resetting on ESP32) enters the ROM/UF2 bootloader directly below firmware control.
 * **Removable power / antenna:** Unscrewing the SMA antenna while transmitting can damage the LoRa power amplifier (PA); remind kids to keep the antenna attached.

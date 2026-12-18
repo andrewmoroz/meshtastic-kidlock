@@ -1,4 +1,4 @@
-name: CI — Native Tests & Board Build Matrix
+name: CI - Native Tests & Board Build Matrix
 
 on:
   push:
@@ -103,8 +103,22 @@ jobs:
           cases = [
               ({"PLATFORMIO_BUILD_FLAGS": "-D MESHTASTIC_KIDLOCK"}, "2.7.26.kidlock"),
               ({"PLATFORMIO_BUILD_FLAGS": "-DMESHTASTIC_KIDLOCK"}, "2.7.26.kidlock"),
+              ({"PLATFORMIO_BUILD_FLAGS": '"-DMESHTASTIC_KIDLOCK"'}, "2.7.26.kidlock"),
+              ({"PLATFORMIO_BUILD_FLAGS": '"-D MESHTASTIC_KIDLOCK=1"'}, "2.7.26.kidlock"),
+              ({"PLATFORMIO_BUILD_FLAGS": "-D MESHTASTIC_KIDLOCK=1"}, "2.7.26.kidlock"),
+              ({"PLATFORMIO_BUILD_FLAGS": "-D MESHTASTIC_KIDLOCK=true"}, "2.7.26.kidlock"),
+              ({"PLATFORMIO_BUILD_FLAGS": "-D MESHTASTIC_KIDLOCK="}, "2.7.26.kidlock"),
               ({"PLATFORMIO_BUILD_FLAGS": "-D MUZI_KIDLOCK"}, "2.7.26.kidlock"),
+              ({"PLATFORMIO_BUILD_FLAGS": "-D MUZI_KIDLOCK=0"}, "2.7.26.54e0d8d"),
+              ({"PLATFORMIO_BUILD_FLAGS": "-D MESHTASTIC_KIDLOCK=0u"}, "2.7.26.54e0d8d"),
+              ({"PLATFORMIO_BUILD_FLAGS": "-D MESHTASTIC_KIDLOCK=0L"}, "2.7.26.54e0d8d"),
+              ({"PLATFORMIO_BUILD_FLAGS": "-D MESHTASTIC_KIDLOCK=0x0"}, "2.7.26.54e0d8d"),
+              ({"PLATFORMIO_BUILD_FLAGS": "-D MESHTASTIC_KIDLOCK=false"}, "2.7.26.54e0d8d"),
+              ({"PLATFORMIO_BUILD_FLAGS": "-D MESHTASTIC_KIDLOCK=OFF"}, "2.7.26.54e0d8d"),
               ({"PLATFORMIO_BUILD_FLAGS": "-U MESHTASTIC_KIDLOCK"}, "2.7.26.54e0d8d"),
+              ({"PLATFORMIO_BUILD_FLAGS": "-D MESHTASTIC_KIDLOCK -U MESHTASTIC_KIDLOCK"}, "2.7.26.54e0d8d"),
+              ({"PLATFORMIO_BUILD_FLAGS": "-D MUZI_KIDLOCK -D MESHTASTIC_KIDLOCK=0"}, "2.7.26.54e0d8d"),
+              ({"PLATFORMIO_BUILD_FLAGS": "-D MESHTASTIC_KIDLOCK=0 -D MUZI_KIDLOCK"}, "2.7.26.54e0d8d"),
               ({"PLATFORMIO_BUILD_FLAGS": "-D MESHTASTIC_KIDLOCK=0"}, "2.7.26.54e0d8d"),
               ({"PLATFORMIO_BUILD_FLAGS": "-D DISABLE_MESHTASTIC_KIDLOCK"}, "2.7.26.54e0d8d"),
               ({"PLATFORMIO_BUILD_FLAGS": ""}, "2.7.26.54e0d8d"),
@@ -145,6 +159,8 @@ jobs:
           sed -i 's/-DBUILD_EPOCH=$UNIX_TIME/#-DBUILD_EPOCH=$UNIX_TIME/' platformio.ini
           PLATFORMIO_BUILD_FLAGS="-D MESHTASTIC_KIDLOCK" pio test -e native -f test_kidlock -v
           PLATFORMIO_BUILD_FLAGS="-D MUZI_KIDLOCK" pio test -e native -f test_kidlock
+          # Verify unflagged and explicit =0 builds both skip test_kidlock cleanly (no SIGSEGV / no kidlock leak)
+          PLATFORMIO_BUILD_FLAGS="-D MESHTASTIC_KIDLOCK=0" pio test -e native -f test_kidlock
           if [ "$FULL_UPSTREAM" = "true" ]; then
             PLATFORMIO_BUILD_FLAGS="-D MESHTASTIC_KIDLOCK" pio test -e native --ignore test_serial
           else

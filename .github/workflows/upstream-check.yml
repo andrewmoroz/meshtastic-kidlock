@@ -39,7 +39,7 @@ jobs:
           else
             UPSTREAM_TAG="$(gh api repos/meshtastic/firmware/releases/latest --jq '.tag_name')"
           fi
-          if ! [[ "$UPSTREAM_TAG" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+          if ! [[ "$UPSTREAM_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]]; then
             echo "Error: Invalid upstream tag: $UPSTREAM_TAG" >&2
             exit 2
           fi
@@ -95,7 +95,7 @@ jobs:
           ### Next Steps
           See [\`docs/UPSTREAM_PR.md\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/main/docs/UPSTREAM_PR.md) for the rebase and verification commands:
           \`\`\`bash
-          ./build.sh --tag ${UPSTREAM_TAG} --check-only
+          ./build.sh --tag ${UPSTREAM_TAG} --check-patch
           \`\`\`
           EOF
           )"

@@ -8,7 +8,8 @@ param(
     [string]$WslDistro = "Ubuntu-24.04",
     [string]$MeshtasticTag = "v2.7.26.54e0d8d",
     [switch]$SkipSim,
-    [switch]$CheckOnly
+    [switch]$CheckOnly,
+    [switch]$CheckPatch
 )
 
 Set-StrictMode -Version Latest
@@ -21,5 +22,6 @@ $forward = @{
     MeshtasticTag = $MeshtasticTag
     SkipSim       = [bool]$SkipSim
     CheckOnly     = [bool]$CheckOnly
+    CheckPatch    = [bool]$CheckPatch
 }
-& $buildPs1 @forward
+& ([System.Management.Automation.WildcardPattern]::Escape($buildPs1)) @forward

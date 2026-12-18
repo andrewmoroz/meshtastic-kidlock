@@ -21,7 +21,7 @@ As of Meshtastic `v2.7.26`, no open upstream PR in `meshtastic/firmware` address
 
 Submitting one monolithic "kid-lock" PR with custom version suffixes is unlikely to be merged upstream. Splitting the work into two focused, idiomatic PRs dramatically increases acceptance odds:
 
-### Upstream PR #1 — Enforce `is_managed` on BaseUI Settings Menus & Destructive Hardware Inputs
+### Upstream PR #1 - Enforce `is_managed` on BaseUI Settings Menus & Destructive Hardware Inputs
 * **Scope:** Security-parity fix requiring **zero protobuf changes** (`meshtastic/protobufs` untouched).
 * **Behavior when `config.security.is_managed` is `true`** (or when compiled with an opt-in build flag):
   1. `Screen::handleInputEvent()` intercepts `INPUT_BROKER_SELECT` on settings/config-mutating frames (`System`, `LoRa`, `Position/GPS`, `Clock`, `Node Lists`, `Position Lists`, `WiFi`, `Favorites`) and displays `"Settings locked"` (2 seconds) while keeping all read-only browsing and scrolling intact.
@@ -30,7 +30,7 @@ Submitting one monolithic "kid-lock" PR with custom version suffixes is unlikely
   4. `SystemCommandsModule::handleInputEvent()` and `ExpressLRSFiveWay` ignore destructive/config-mutating hardware-input shortcuts (`INPUT_BROKER_SHUTDOWN`, `INPUT_BROKER_FACTORY_RST`, `INPUT_BROKER_GPS_TOGGLE`, `INPUT_BROKER_MSG_BLUETOOTH_TOGGLE`, `INPUT_BROKER_MSG_REBOOT`, `INPUT_BROKER_MSG_BRIGHTNESS_UP/DOWN`).
 * **Why maintainers will welcome PR #1:** Closes an actual security-model gap in `config.security.is_managed` with small, testable diffs, zero flash bloat on headless nodes, and full Unity test coverage (`test/test_kidlock/` renamed to e.g. `test/test_managed_ui/`).
 
-### Upstream PR #2 — Optional Primary-Channel Send Lock (Follow-Up)
+### Upstream PR #2 - Optional Primary-Channel Send Lock (Follow-Up)
 * **Scope:** Restrict on-device `CannedMessageModule` + `MenuHandler::replyMenu()` sends strictly to Channel 0 broadcast (`NODENUM_BROADCAST`, `channel = 0`, `pki = false`), omitting `[Select Destination]` and blocking `Tab` switching.
 * **Configuration options to propose in an upstream Discussion/RFC first:**
   * Lightweight option (zero protobuf change): compile-time flag `-D MESHTASTIC_LOCK_PRIMARY_CHANNEL` (similar to `MESHTASTIC_LOCKDOWN` or `DISABLE_WELCOME_UNSET`).
@@ -70,7 +70,7 @@ When upstream releases a new version (e.g., `v2.7.27.xxxxxxx`):
 
 ```bash
 # 1. Test whether the existing patch applies directly
-./build.sh --tag v2.7.27.xxxxxxx --check-only
+./build.sh --tag v2.7.27.xxxxxxx --check-patch
 
 # 2. If hunks shifted, re-apply with 3-way merge inside your local Meshtastic clone
 cd ~/src/meshtastic-kidlock/firmware
@@ -84,8 +84,8 @@ git add -N test/test_kidlock/test_main.cpp
 git diff > /path/to/repo/patches/meshtastic-kidlock-v2.7.27.patch
 git reset -- test/test_kidlock/test_main.cpp
 
-# 4. Run full multi-board verification
-./build.sh --tag v2.7.27.xxxxxxx --board all
+# 4. Run full multi-board verification with the new patch (then update default patch paths in build.sh / workflows)
+./build.sh --tag v2.7.27.xxxxxxx --patch /path/to/repo/patches/meshtastic-kidlock-v2.7.27.patch --board all
 ```
 
 ### Upstream PR Pre-Submission Checklist
