@@ -223,8 +223,8 @@ jobs:
 
           ### Key Behavior
           * All BaseUI information screens remain visible and browsable; pressing **Select** on config screens flashes \`Settings locked\`.
-          * Unreachable settings-menu code paths are compiled out and dead-code eliminated by the linker (saving ~27 KB of flash on nRF52840).
-          * On-device sending (Presets, virtual on-screen keyboard, and T-Deck physical QWERTY) is strictly locked to **Channel 0** (broadcast, non-PKI), with 1-click **\`Resend Failed\`** in \`Message Action\` whenever the latest outgoing Channel 0 message fails (\`X\`).
+          * Unreachable settings-menu code paths are compiled out and dead-code eliminated by the linker (saving ~25 KB of flash on nRF52840).
+          * On-device sending (Presets, virtual on-screen keyboard, and T-Deck physical QWERTY) is strictly locked to **Channel 0** (broadcast, non-PKI), with 1-click **\`Resend Failed\`** in \`Message Action\` whenever the latest outgoing Channel 0 message fails (\`X\`). Includes per-message ACK/NACK tracking across intervening channel traffic, late-ACK retirement, \`MessageStore\` wrap-overlap invalidation, radio-rejection draft preservation (\`Send failed\`), RFC 3629 UTF-8 suffix trimming, and menu/keyboard/alert banner protection backported from upstream PR \`#12705\`.
           * Button and keyboard shortcuts for shutdown, factory reset, GPS toggle, Bluetooth toggle, reboot, and brightness are disabled (power off switchless boards via the Meshtastic app or CLI).
           * **Bluetooth & USB (\`AdminModule\` / \`PhoneAPI\`) remain 100% stock.**
           * All binaries are compiled with \`-ffile-prefix-map=\$HOME=/build\` and verified for zero builder path leaks, stripped settings-menu strings, and valid ELF/flash markers.

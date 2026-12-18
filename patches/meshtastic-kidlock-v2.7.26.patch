@@ -62,6 +62,293 @@ index 4b92d63..1ec1c57 100644
          verObj["deb"] = "{}.{}~{}".format(verObj["short"], run_number, build_location)
  
      # print("firmware version " + verStr)
+diff --git a/src/MessageStore.cpp b/src/MessageStore.cpp
+index d851d68..5a4d540 100644
+--- a/src/MessageStore.cpp
++++ b/src/MessageStore.cpp
+@@ -18,9 +18,24 @@
+ #define MESSAGE_AUTOSAVE_INTERVAL_SEC (2 * 60 * 60)
+ #endif
+ 
++#ifdef MESHTASTIC_KIDLOCK
++static_assert(MESSAGE_TEXT_POOL_SIZE >= MAX_MESSAGE_SIZE, "MESSAGE_TEXT_POOL_SIZE must hold at least one message");
++static_assert(MESSAGE_TEXT_POOL_SIZE <= UINT16_MAX, "MESSAGE_TEXT_POOL_SIZE must fit in uint16_t textOffset");
++#endif
++
+ // Global message text pool and state
+ static char *g_messagePool = nullptr;
+ static size_t g_poolWritePos = 0;
++#ifdef MESHTASTIC_KIDLOCK
++static uint32_t g_nextMessageSeq = 0;
++static MessageStore *g_liveStoreInstance = nullptr;
++
++static inline uint32_t nextMessageSeq()
++{
++    uint32_t seq = ++g_nextMessageSeq;
++    return seq ? seq : ++g_nextMessageSeq;
++}
++#endif
+ 
+ // Reset pool (called on boot or clear)
+ static inline void resetMessagePool()
+@@ -40,6 +55,9 @@ static inline void resetMessagePool()
+ // If not enough space remains, wrap around (ring buffer style)
+ static inline uint16_t storeTextInPool(const char *src, size_t len)
+ {
++#ifdef MESHTASTIC_KIDLOCK
++    return MessageStore::storeText(src, len);
++#else
+     if (len >= MAX_MESSAGE_SIZE)
+         len = MAX_MESSAGE_SIZE - 1;
+ 
+@@ -53,6 +71,7 @@ static inline uint16_t storeTextInPool(const char *src, size_t len)
+     g_messagePool[g_poolWritePos + len] = '\0';
+     g_poolWritePos += (len + 1);
+     return offset;
++#endif
+ }
+ 
+ // Retrieve a const pointer to message text by offset
+@@ -94,17 +113,40 @@ template <typename T> static inline void pushWithLimit(std::deque<T> &queue, T &
+ MessageStore::MessageStore(const std::string &label)
+ {
+     filename = "/Messages_" + label + ".msgs";
++#ifdef MESHTASTIC_KIDLOCK
++    if (!g_liveStoreInstance) {
++        g_liveStoreInstance = this;
++    }
++#endif
+     resetMessagePool(); // initialize text pool on boot
+ }
+ 
++#ifdef MESHTASTIC_KIDLOCK
++MessageStore::~MessageStore()
++{
++    if (g_liveStoreInstance == this) {
++        g_liveStoreInstance = nullptr;
++    }
++}
++#endif
++
+ // Live message handling (RAM only)
+ void MessageStore::addLiveMessage(StoredMessage &&msg)
+ {
++#ifdef MESHTASTIC_KIDLOCK
++    msg.seq = nextMessageSeq();
++#endif
+     pushWithLimit(liveMessages, std::move(msg));
+ }
+ void MessageStore::addLiveMessage(const StoredMessage &msg)
+ {
++#ifdef MESHTASTIC_KIDLOCK
++    StoredMessage copy = msg;
++    copy.seq = nextMessageSeq();
++    pushWithLimit(liveMessages, std::move(copy));
++#else
+     pushWithLimit(liveMessages, msg);
++#endif
+ }
+ 
+ #if ENABLE_MESSAGE_PERSISTENCE
+@@ -337,6 +379,9 @@ void MessageStore::loadFromFlash()
+         StoredMessage m;
+         if (!readMessageRecord(f, m))
+             break;
++#ifdef MESHTASTIC_KIDLOCK
++        m.seq = nextMessageSeq();
++#endif
+         liveMessages.push_back(m);
+     }
+ 
+@@ -467,6 +512,90 @@ std::deque<StoredMessage> MessageStore::getDirectMessages() const
+     return result;
+ }
+ 
++#ifdef MESHTASTIC_KIDLOCK
++const StoredMessage *MessageStore::findBySeq(uint32_t seq) const
++{
++    if (seq == 0)
++        return nullptr;
++
++    for (auto it = liveMessages.rbegin(); it != liveMessages.rend(); ++it) {
++        if (it->seq == seq)
++            return &(*it);
++    }
++    return nullptr;
++}
++
++const StoredMessage *MessageStore::findTrackedByRequestId(uint32_t requestId) const
++{
++    if (requestId == 0)
++        return nullptr;
++
++    const uint32_t localNode = nodeDB ? nodeDB->getNodeNum() : 0;
++    for (auto it = liveMessages.rbegin(); it != liveMessages.rend(); ++it) {
++        if (it->requestId == requestId && it->ackStatus != AckStatus::ACKED && (localNode == 0 || it->sender == localNode)) {
++            return &(*it);
++        }
++    }
++    return nullptr;
++}
++
++bool MessageStore::hasTrackedAckInterest() const
++{
++    const uint32_t localNode = nodeDB ? nodeDB->getNodeNum() : 0;
++    for (const auto &m : liveMessages) {
++        if (m.requestId != 0 && m.ackStatus != AckStatus::ACKED && (localNode == 0 || m.sender == localNode)) {
++            return true;
++        }
++    }
++    return false;
++}
++
++bool MessageStore::hasAwaitingAck() const
++{
++    const uint32_t localNode = nodeDB ? nodeDB->getNodeNum() : 0;
++    for (const auto &m : liveMessages) {
++        if (m.requestId != 0 && (m.ackStatus == AckStatus::NONE || m.ackStatus == AckStatus::RELAYED) &&
++            (localNode == 0 || m.sender == localNode)) {
++            return true;
++        }
++    }
++    return false;
++}
++
++bool MessageStore::hasUnsavedChanges() const
++{
++#if ENABLE_MESSAGE_PERSISTENCE
++    return g_messageStoreHasUnsavedChanges;
++#else
++    return false;
++#endif
++}
++
++bool MessageStore::updateAckStatusBySeq(uint32_t seq, AckStatus status)
++{
++    if (seq == 0)
++        return false;
++
++    const uint32_t localNode = nodeDB ? nodeDB->getNodeNum() : 0;
++    for (auto it = liveMessages.rbegin(); it != liveMessages.rend(); ++it) {
++        if (it->seq == seq) {
++            if (localNode != 0 && it->sender != localNode)
++                return false;
++            if (status == AckStatus::ACKED)
++                it->requestId = 0;
++            if (it->ackStatus != status) {
++                it->ackStatus = status;
++#if ENABLE_MESSAGE_PERSISTENCE
++                markMessageStoreUnsaved();
++#endif
++            }
++            return true;
++        }
++    }
++    return false;
++}
++#endif
++
+ // Upgrade boot-relative timestamps once RTC is valid
+ // Only same-boot boot-relative messages are healed.
+ // Persisted boot-relative messages from old boots stay ??? forever.
+@@ -498,8 +627,48 @@ const char *MessageStore::getText(const StoredMessage &msg)
+ 
+ uint16_t MessageStore::storeText(const char *src, size_t len)
+ {
++#ifdef MESHTASTIC_KIDLOCK
++    if (!g_messagePool)
++        return 0;
++
++    if (!src)
++        len = 0;
++    if (len >= MAX_MESSAGE_SIZE)
++        len = MAX_MESSAGE_SIZE - 1;
++
++    // Wrap only when the write would exceed the pool (> not >=) so MAX_MESSAGES_SAVED max-length
++    // messages fit without overwriting offset 0 before the oldest deque entry is evicted.
++    if (g_poolWritePos + len + 1 > MESSAGE_TEXT_POOL_SIZE) {
++        g_poolWritePos = 0;
++    }
++
++    const size_t start = g_poolWritePos;
++    const size_t endExclusive = start + len + 1;
++    if (g_liveStoreInstance) {
++        // Invalidate any live message whose pool bytes overlap [start, endExclusive) so wrap-around
++        // or unpushed writes never expose replacement text through an older history record.
++        for (auto &m : g_liveStoreInstance->liveMessages) {
++            if (m.textOffset < MESSAGE_TEXT_POOL_SIZE) {
++                const size_t mStart = m.textOffset;
++                const size_t mEndExclusive = mStart + m.textLength + 1;
++                if (mStart < endExclusive && start < mEndExclusive) {
++                    m.textOffset = MESSAGE_TEXT_POOL_SIZE;
++                    m.textLength = 0;
++                }
++            }
++        }
++    }
++
++    if (len > 0) {
++        memmove(&g_messagePool[start], src, len);
++    }
++    g_messagePool[start + len] = '\0';
++    g_poolWritePos = endExclusive;
++    return static_cast<uint16_t>(start);
++#else
+     // Wrapper around the internal helper
+     return storeTextInPool(src, len);
++#endif
+ }
+ 
+ #if ENABLE_MESSAGE_PERSISTENCE
+diff --git a/src/MessageStore.h b/src/MessageStore.h
+index 77271f1..8a8b981 100644
+--- a/src/MessageStore.h
++++ b/src/MessageStore.h
+@@ -71,11 +71,18 @@ struct StoredMessage {
+     // Text storage metadata — rebuilt from flash at boot
+     uint16_t textOffset; // Offset into global text pool (valid only after loadFromFlash())
+     uint16_t textLength; // Length of text in bytes
++#ifdef MESHTASTIC_KIDLOCK
++    uint32_t seq;        // Monotonic in-RAM identity assigned when added or loaded (0 = unset)
++    uint32_t requestId;  // In-RAM packet ID for outbound ACK/NACK correlation (0 = untracked)
++#endif
+ 
+     // Default constructor initializes all fields safely
+     StoredMessage()
+         : timestamp(0), sender(0), channelIndex(0), dest(0xffffffff), type(MessageType::BROADCAST), isBootRelative(false),
+           ackStatus(AckStatus::NONE), textOffset(0), textLength(0)
++#ifdef MESHTASTIC_KIDLOCK
++          , seq(0), requestId(0)
++#endif
+     {
+     }
+ };
+@@ -84,6 +91,9 @@ class MessageStore
+ {
+   public:
+     explicit MessageStore(const std::string &label);
++#ifdef MESHTASTIC_KIDLOCK
++    ~MessageStore();
++#endif
+ 
+     // Live RAM methods (always current, used by UI and runtime)
+     void addLiveMessage(StoredMessage &&msg);
+@@ -115,6 +125,15 @@ class MessageStore
+     std::deque<StoredMessage> getChannelMessages(uint8_t channel) const; // Only broadcast messages on a channel
+     std::deque<StoredMessage> getDirectMessages() const;                 // Only direct messages
+ 
++#ifdef MESHTASTIC_KIDLOCK
++    const StoredMessage *findBySeq(uint32_t seq) const;
++    const StoredMessage *findTrackedByRequestId(uint32_t requestId) const;
++    bool hasTrackedAckInterest() const;
++    bool hasAwaitingAck() const;
++    bool hasUnsavedChanges() const;
++    bool updateAckStatusBySeq(uint32_t seq, AckStatus status);
++#endif
++
+     // Upgrade boot-relative timestamps once RTC is valid
+     void upgradeBootRelativeTimestamps();
+ 
 diff --git a/src/configuration.h b/src/configuration.h
 index 87fc3ef..14558cf 100644
 --- a/src/configuration.h
@@ -158,14 +445,14 @@ index 39de336..f1e434a 100644
  {
      switch (arg->request->which_payload_variant) {
 diff --git a/src/graphics/Screen.h b/src/graphics/Screen.h
-index 401cba5..e5d2f27 100644
+index 401cba5..c422896 100644
 --- a/src/graphics/Screen.h
 +++ b/src/graphics/Screen.h
 @@ -27,6 +27,9 @@ struct BannerOverlayOptions {
  } // namespace graphics
  
  bool shouldWakeOnReceivedMessage();
-+#ifdef UNIT_TEST
++#if defined(UNIT_TEST) && defined(MESHTASTIC_KIDLOCK)
 +class KidlockTestShim;
 +#endif
  
@@ -178,41 +465,65 @@ index 401cba5..e5d2f27 100644
 +#ifdef MESHTASTIC_KIDLOCK
 +    bool isKidLockedFrame(uint8_t frame) const;
 +#endif
-+#ifdef UNIT_TEST
++#if defined(UNIT_TEST) && defined(MESHTASTIC_KIDLOCK)
 +    friend class ::KidlockTestShim;
 +#endif
  
      /// Used to force (super slow) eink displays to draw critical frames
      void forceDisplay(bool forceUiUpdate = false);
 diff --git a/src/graphics/draw/DebugRenderer.cpp b/src/graphics/draw/DebugRenderer.cpp
-index 6472f3e..46a698c 100644
+index 6472f3e..5d14ccd 100644
 --- a/src/graphics/draw/DebugRenderer.cpp
 +++ b/src/graphics/draw/DebugRenderer.cpp
-@@ -644,6 +644,12 @@ void drawSystemScreen(OLEDDisplay *display, OLEDDisplayUiState *state, int16_t x
+@@ -644,6 +644,14 @@ void drawSystemScreen(OLEDDisplay *display, OLEDDisplayUiState *state, int16_t x
  
      char *lastDot = strrchr(verbuf, '.');
  
 +#ifdef MESHTASTIC_KIDLOCK
 +    if (lastDot && strcmp(lastDot + 1, "kidlock") == 0) {
 +        size_t prefixLen = (size_t)(lastDot - verbuf);
-+        snprintf(appversionstr, sizeof(appversionstr), "Ver: %.*s-kidlock", (int)prefixLen, verbuf);
++        snprintf(appversionstr, sizeof(appversionstr),
++                 (currentResolution == ScreenResolution::UltraLow) ? "Ver: %.*s-KL" : "Ver: %.*s-kidlock",
++                 (int)prefixLen, verbuf);
 +    } else
 +#endif
      if (currentResolution == ScreenResolution::UltraLow) {
          if (lastDot != nullptr) {
              *lastDot = '\0';
 diff --git a/src/graphics/draw/MenuHandler.cpp b/src/graphics/draw/MenuHandler.cpp
-index 812d457..1364d06 100644
+index 812d457..c473589 100644
 --- a/src/graphics/draw/MenuHandler.cpp
 +++ b/src/graphics/draw/MenuHandler.cpp
-@@ -36,6 +36,31 @@ namespace graphics
+@@ -36,6 +36,56 @@ namespace graphics
  namespace
  {
  
 +#ifdef MESHTASTIC_KIDLOCK
-+bool findLatestFailedPrimaryMessage(std::string &outText)
++struct ResendCandidate {
++    uint32_t seq = 0;
++    const char *text = nullptr;
++};
++
++struct OpenedResendContext {
++    bool valid = false;
++    graphics::MessageRenderer::ThreadMode mode = graphics::MessageRenderer::ThreadMode::ALL;
++    int threadChannel = -1;
++    uint32_t candidateSeq = 0;
++};
++
++OpenedResendContext openedResendContext;
++
++bool isAllowedKidlockResendView(graphics::MessageRenderer::ThreadMode mode, int threadChannel)
 +{
-+    outText.clear();
++    return (mode == graphics::MessageRenderer::ThreadMode::ALL) ||
++           (mode == graphics::MessageRenderer::ThreadMode::CHANNEL && threadChannel == 0);
++}
++
++bool findLatestFailedPrimaryMessage(ResendCandidate *out)
++{
++    if (out) {
++        *out = ResendCandidate{};
++    }
 +    if (!nodeDB || !cannedMessageModule || cannedMessageModule->isSendingOrDisabled())
 +        return false;
 +    const uint32_t myNodeNum = nodeDB->getNodeNum();
@@ -223,7 +534,10 @@ index 812d457..1364d06 100644
 +            if (m.ackStatus == AckStatus::NACKED || m.ackStatus == AckStatus::TIMEOUT) {
 +                const char *msgText = MessageStore::getText(m);
 +                if (msgText && msgText[0] != '\0') {
-+                    outText = msgText;
++                    if (out) {
++                        out->seq = m.seq;
++                        out->text = msgText;
++                    }
 +                    return true;
 +                }
 +            }
@@ -237,26 +551,32 @@ index 812d457..1364d06 100644
  // Caller must ensure the provided options array outlives the banner callback.
  template <typename T, size_t N, typename Callback>
  BannerOverlayOptions createStaticBannerOptions(const char *message, const MenuOption<T> (&options)[N],
-@@ -517,7 +542,7 @@ void menuHandler::clockMenu()
+@@ -517,7 +567,11 @@ void menuHandler::clockMenu()
  }
  void menuHandler::messageResponseMenu()
  {
--    enum optionsNumbers { Back = 0, ViewMode, DeleteMenu, ReplyMenu, MuteChannel, Aloud, enumEnd };
++#ifdef MESHTASTIC_KIDLOCK
 +    enum optionsNumbers { Back = 0, ViewMode, DeleteMenu, ReplyMenu, MuteChannel, Aloud, ResendFailed, enumEnd };
++#else
+     enum optionsNumbers { Back = 0, ViewMode, DeleteMenu, ReplyMenu, MuteChannel, Aloud, enumEnd };
++#endif
  
      static const char *optionsArray[enumEnd];
      static int optionsEnumArray[enumEnd];
-@@ -533,9 +558,21 @@ void menuHandler::messageResponseMenu()
+@@ -533,9 +587,24 @@ void menuHandler::messageResponseMenu()
      optionsArray[options] = "Reply";
      optionsEnumArray[options++] = ReplyMenu;
  
 +#ifdef MESHTASTIC_KIDLOCK
-+    const bool allowResendView =
-+        (mode == graphics::MessageRenderer::ThreadMode::ALL) ||
-+        (mode == graphics::MessageRenderer::ThreadMode::CHANNEL && threadChannel == 0);
-+    std::string failedPreview;
-+    if (allowResendView && findLatestFailedPrimaryMessage(failedPreview)) {
-+        optionsArray[options] = "Resend Failed";
++    openedResendContext = OpenedResendContext{};
++    ResendCandidate initialCandidate;
++    if (isAllowedKidlockResendView(mode, threadChannel) && findLatestFailedPrimaryMessage(&initialCandidate)) {
++        openedResendContext.valid = true;
++        openedResendContext.mode = mode;
++        openedResendContext.threadChannel = threadChannel;
++        openedResendContext.candidateSeq = initialCandidate.seq;
++        const bool narrowDisplay = screen && screen->getDisplayDevice() && screen->getDisplayDevice()->getWidth() < 96;
++        optionsArray[options] = narrowDisplay ? "Resend" : "Resend Failed";
 +        optionsEnumArray[options++] = ResendFailed;
 +    }
 +#endif
@@ -268,7 +588,7 @@ index 812d457..1364d06 100644
      // If viewing ALL chats, hide “Mute Chat”
      if (mode != graphics::MessageRenderer::ThreadMode::ALL && mode != graphics::MessageRenderer::ThreadMode::DIRECT) {
          const uint8_t chIndex = (threadChannel != 0) ? (uint8_t)threadChannel : channels.getPrimaryIndex();
-@@ -548,6 +585,7 @@ void menuHandler::messageResponseMenu()
+@@ -548,6 +617,7 @@ void menuHandler::messageResponseMenu()
      // Delete submenu
      optionsArray[options] = "Delete";
      optionsEnumArray[options++] = DeleteMenu;
@@ -276,21 +596,25 @@ index 812d457..1364d06 100644
  
  #ifdef HAS_I2S
      optionsArray[options] = "Read Aloud";
-@@ -580,6 +618,13 @@ void menuHandler::messageResponseMenu()
+@@ -580,6 +650,17 @@ void menuHandler::messageResponseMenu()
              menuHandler::menuQueue = menuHandler::ReplyMenu;
              screen->runNow();
  
 +#ifdef MESHTASTIC_KIDLOCK
 +        } else if (selected == ResendFailed) {
-+            std::string resendText;
-+            if (findLatestFailedPrimaryMessage(resendText) && cannedMessageModule) {
-+                cannedMessageModule->resendTextToPrimary(resendText.c_str());
++            const OpenedResendContext expected = openedResendContext;
++            openedResendContext = OpenedResendContext{};
++            ResendCandidate target;
++            if (expected.valid && mode == expected.mode && ch == expected.threadChannel &&
++                isAllowedKidlockResendView(mode, ch) && findLatestFailedPrimaryMessage(&target) &&
++                target.seq == expected.candidateSeq && cannedMessageModule) {
++                cannedMessageModule->resendTextToPrimary(target.text, target.seq);
 +            }
 +#else
          } else if (selected == MuteChannel) {
              const uint8_t chIndex = (ch != 0) ? (uint8_t)ch : channels.getPrimaryIndex();
              auto &chan = channels.getByIndex(chIndex);
-@@ -591,6 +636,7 @@ void menuHandler::messageResponseMenu()
+@@ -591,6 +672,7 @@ void menuHandler::messageResponseMenu()
          } else if (selected == DeleteMenu) {
              menuHandler::menuQueue = menuHandler::DeleteMessagesMenu;
              screen->runNow();
@@ -298,7 +622,7 @@ index 812d457..1364d06 100644
  
  #ifdef HAS_I2S
          } else if (selected == Aloud) {
-@@ -627,6 +673,16 @@ void menuHandler::replyMenu()
+@@ -627,6 +709,16 @@ void menuHandler::replyMenu()
  
      BannerOverlayOptions bannerOptions;
  
@@ -315,7 +639,7 @@ index 812d457..1364d06 100644
      // Dynamic title based on thread mode
      auto mode = graphics::MessageRenderer::getThreadMode();
      if (mode == graphics::MessageRenderer::ThreadMode::CHANNEL) {
-@@ -637,6 +693,7 @@ void menuHandler::replyMenu()
+@@ -637,6 +729,7 @@ void menuHandler::replyMenu()
          // View All
          bannerOptions.message = "Reply to Last Msg";
      }
@@ -323,7 +647,7 @@ index 812d457..1364d06 100644
  
      bannerOptions.optionsArrayPtr = optionsArray;
      bannerOptions.optionsEnumPtr = optionsEnumArray;
-@@ -656,7 +713,13 @@ void menuHandler::replyMenu()
+@@ -656,7 +749,13 @@ void menuHandler::replyMenu()
  
          // Preset reply
          if (selected == ReplyPreset) {
@@ -338,7 +662,7 @@ index 812d457..1364d06 100644
              if (mode == graphics::MessageRenderer::ThreadMode::CHANNEL) {
                  cannedMessageModule->LaunchWithDestination(NODENUM_BROADCAST, ch);
  
-@@ -671,13 +734,19 @@ void menuHandler::replyMenu()
+@@ -671,13 +770,19 @@ void menuHandler::replyMenu()
                      cannedMessageModule->LaunchWithDestination(devicestate.rx_text_message.from);
                  }
              }
@@ -360,7 +684,7 @@ index 812d457..1364d06 100644
              if (mode == graphics::MessageRenderer::ThreadMode::CHANNEL) {
                  cannedMessageModule->LaunchFreetextWithDestination(NODENUM_BROADCAST, ch);
  
-@@ -692,7 +761,7 @@ void menuHandler::replyMenu()
+@@ -692,7 +797,7 @@ void menuHandler::replyMenu()
                      cannedMessageModule->LaunchFreetextWithDestination(devicestate.rx_text_message.from);
                  }
              }
@@ -369,7 +693,7 @@ index 812d457..1364d06 100644
              return;
          }
      };
-@@ -974,7 +1043,9 @@ void menuHandler::homeBaseMenu()
+@@ -974,7 +1079,9 @@ void menuHandler::homeBaseMenu()
                  uiconfig.screen_brightness = 1;
                  digitalWrite(PIN_EINK_EN, HIGH);
              }
@@ -379,7 +703,7 @@ index 812d457..1364d06 100644
  #elif defined(PCA_PIN_EINK_EN)
              if (uiconfig.screen_brightness > 0) {
                  uiconfig.screen_brightness = 0;
-@@ -983,7 +1054,9 @@ void menuHandler::homeBaseMenu()
+@@ -983,7 +1090,9 @@ void menuHandler::homeBaseMenu()
                  uiconfig.screen_brightness = 1;
                  io.digitalWrite(PCA_PIN_EINK_EN, HIGH);
              }
@@ -389,7 +713,7 @@ index 812d457..1364d06 100644
  #endif
          } else if (selected == Sleep) {
              screen->setOn(false);
-@@ -2657,6 +2730,33 @@ void menuHandler::handleMenuSwitch(OLEDDisplay *display)
+@@ -2657,6 +2766,33 @@ void menuHandler::handleMenuSwitch(OLEDDisplay *display)
  {
      if (menuQueue != MenuNone)
          test_count = 0;
@@ -423,6 +747,40 @@ index 812d457..1364d06 100644
      switch (menuQueue) {
      case MenuNone:
          break;
+diff --git a/src/graphics/draw/NotificationRenderer.cpp b/src/graphics/draw/NotificationRenderer.cpp
+index 3704dcf..7139390 100644
+--- a/src/graphics/draw/NotificationRenderer.cpp
++++ b/src/graphics/draw/NotificationRenderer.cpp
+@@ -365,7 +365,9 @@ void NotificationRenderer::drawAlertBannerOverlay(OLEDDisplay *display, OLEDDisp
+     // === Layout Configuration ===
+     constexpr uint16_t vPadding = 2;
+ 
++#ifndef MESHTASTIC_KIDLOCK
+     uint16_t optionWidths[alertBannerOptions] = {0};
++#endif
+     uint16_t maxWidth = 0;
+     uint16_t arrowsWidth = display->getStringWidth(">  <", 4, true);
+     uint16_t lineWidths[MAX_LINES] = {0};
+@@ -391,11 +393,19 @@ void NotificationRenderer::drawAlertBannerOverlay(OLEDDisplay *display, OLEDDisp
+ 
+     // Measure option widths
+     for (int i = 0; i < alertBannerOptions; i++) {
++#ifdef MESHTASTIC_KIDLOCK
++        const uint16_t optionWidth = display->getStringWidth(optionsArrayPtr[i], strlen(optionsArrayPtr[i]), true);
++        if (optionWidth > maxWidth)
++            maxWidth = optionWidth;
++        if (optionWidth + arrowsWidth > maxWidth)
++            maxWidth = optionWidth + arrowsWidth;
++#else
+         optionWidths[i] = display->getStringWidth(optionsArrayPtr[i], strlen(optionsArrayPtr[i]), true);
+         if (optionWidths[i] > maxWidth)
+             maxWidth = optionWidths[i];
+         if (optionWidths[i] + arrowsWidth > maxWidth)
+             maxWidth = optionWidths[i] + arrowsWidth;
++#endif
+     }
+ 
+     // Handle input
 diff --git a/src/input/ExpressLRSFiveWay.cpp b/src/input/ExpressLRSFiveWay.cpp
 index 01712ad..5f3f2c0 100644
 --- a/src/input/ExpressLRSFiveWay.cpp
@@ -487,8 +845,50 @@ index c84eb2c..b98b8c7 100644
          UserButtonThread->initButton(userConfigNoScreen);
      }
  #endif
+diff --git a/src/mesh/MeshService.cpp b/src/mesh/MeshService.cpp
+index 952a6d2..7134d2c 100644
+--- a/src/mesh/MeshService.cpp
++++ b/src/mesh/MeshService.cpp
+@@ -244,7 +244,11 @@ ErrorCode MeshService::sendQueueStatusToPhone(const meshtastic_QueueStatus &qs,
+     return res ? ERRNO_OK : ERRNO_UNKNOWN;
+ }
+ 
++#ifdef MESHTASTIC_KIDLOCK
++ErrorCode MeshService::sendToMesh(meshtastic_MeshPacket *p, RxSource src, bool ccToPhone)
++#else
+ void MeshService::sendToMesh(meshtastic_MeshPacket *p, RxSource src, bool ccToPhone)
++#endif
+ {
+     uint32_t mesh_packet_id = p->id;
+     nodeDB->updateFrom(*p); // update our local DB for this packet (because phone might have sent position packets etc...)
+@@ -272,6 +276,9 @@ void MeshService::sendToMesh(meshtastic_MeshPacket *p, RxSource src, bool ccToPh
+     if (res == ERRNO_SHOULD_RELEASE) {
+         releaseToPool(p);
+     }
++#ifdef MESHTASTIC_KIDLOCK
++    return res;
++#endif
+ }
+ 
+ bool MeshService::trySendPosition(NodeNum dest, bool wantReplies)
+diff --git a/src/mesh/MeshService.h b/src/mesh/MeshService.h
+index 71fb544..4994e5e 100644
+--- a/src/mesh/MeshService.h
++++ b/src/mesh/MeshService.h
+@@ -164,7 +164,11 @@ class MeshService
+     /// Send a packet into the mesh - note p must have been allocated from packetPool.  We will return it to that pool after
+     /// sending. This is the ONLY function you should use for sending messages into the mesh, because it also updates the nodedb
+     /// cache
++#ifdef MESHTASTIC_KIDLOCK
++    ErrorCode sendToMesh(meshtastic_MeshPacket *p, RxSource src = RX_SRC_LOCAL, bool ccToPhone = false);
++#else
+     void sendToMesh(meshtastic_MeshPacket *p, RxSource src = RX_SRC_LOCAL, bool ccToPhone = false);
++#endif
+ 
+     /** Attempt to cancel a previously sent packet from this _local_ node.  Returns true if a packet was found we could cancel */
+     bool cancelSending(PacketId id);
 diff --git a/src/modules/CannedMessageModule.cpp b/src/modules/CannedMessageModule.cpp
-index 7d52893..cd0e1ab 100644
+index 7d52893..7325200 100644
 --- a/src/modules/CannedMessageModule.cpp
 +++ b/src/modules/CannedMessageModule.cpp
 @@ -82,18 +82,27 @@ void CannedMessageModule::LaunchWithDestination(NodeNum newDest, uint8_t newChan
@@ -564,7 +964,33 @@ index 7d52893..cd0e1ab 100644
  
      lastDest = dest;
      lastChannel = channel;
-@@ -170,8 +190,10 @@ int CannedMessageModule::splitConfiguredMessages()
+@@ -146,6 +166,25 @@ void CannedMessageModule::LaunchFreetextWithDestination(NodeNum newDest, uint8_t
+     LOG_DEBUG("[CannedMessage] LaunchFreetextWithDestination dest=0x%08x ch=%d", dest, channel);
+ }
+ 
++#ifdef MESHTASTIC_KIDLOCK
++static bool canShowTransientBanner()
++{
++    if (graphics::NotificationRenderer::pauseBanner ||
++        graphics::NotificationRenderer::current_notification_type == graphics::notificationTypeEnum::text_input) {
++        return false;
++    }
++    if (!graphics::NotificationRenderer::isOverlayBannerShowing()) {
++        return true;
++    }
++    const auto type = graphics::NotificationRenderer::current_notification_type;
++    const bool isInteractiveMenuOrPicker =
++        graphics::NotificationRenderer::alertBannerOptions > 0 ||
++        type == graphics::notificationTypeEnum::node_picker ||
++        type == graphics::notificationTypeEnum::number_picker;
++    return !isInteractiveMenuOrPicker;
++}
++#endif
++
+ static bool returnToCannedList = false;
+ bool hasKeyForNode(const meshtastic_NodeInfoLite *node)
+ {
+@@ -170,8 +209,10 @@ int CannedMessageModule::splitConfiguredMessages()
      // Temporary array to allow for insertion
      const char *tempMessages[CANNED_MESSAGE_MODULE_MESSAGE_MAX_COUNT + 3] = {0};
      int tempCount = 0;
@@ -575,7 +1001,24 @@ index 7d52893..cd0e1ab 100644
  #if defined(USE_VIRTUAL_KEYBOARD)
      // Add a "Free Text" entry at the top if using a touch screen virtual keyboard
      tempMessages[tempCount++] = "[-- Free Text --]";
-@@ -436,9 +458,18 @@ int CannedMessageModule::handleInputEvent(const InputEvent *event)
+@@ -414,6 +455,16 @@ int CannedMessageModule::handleInputEvent(const InputEvent *event)
+         return 0;
+     }
+ 
++#ifdef MESHTASTIC_KIDLOCK
++    if (pendingResend || runState == CANNED_MESSAGE_RUN_STATE_SENDING_ACTIVE) {
++        return 1;
++    }
++
++    if (runState == CANNED_MESSAGE_RUN_STATE_DISABLED) {
++        return 0;
++    }
++#endif
++
+     // Tab key: Always allow switching between canned/destination screens
+     if (event->kbchar == INPUT_BROKER_MSG_TAB && handleTabSwitch(event))
+         return 1;
+@@ -436,9 +487,18 @@ int CannedMessageModule::handleInputEvent(const InputEvent *event)
      switch (runState) {
      // Node/Channel destination selection mode: Handles character search, arrows, select, cancel, backspace
      case CANNED_MESSAGE_RUN_STATE_DESTINATION_SELECTION:
@@ -594,7 +1037,7 @@ index 7d52893..cd0e1ab 100644
  
      // Free text input mode: Handles character input, cancel, backspace, select, etc.
      case CANNED_MESSAGE_RUN_STATE_FREETEXT:
-@@ -461,6 +492,10 @@ int CannedMessageModule::handleInputEvent(const InputEvent *event)
+@@ -461,6 +521,10 @@ int CannedMessageModule::handleInputEvent(const InputEvent *event)
          }
          // Printable char (ASCII) opens free text compose
          if (event->kbchar >= 32 && event->kbchar <= 126) {
@@ -605,7 +1048,7 @@ index 7d52893..cd0e1ab 100644
              updateState(CANNED_MESSAGE_RUN_STATE_FREETEXT, true);
              UIFrameEvent e;
              e.action = UIFrameEvent::Action::REGENERATE_FRAMESET;
-@@ -520,6 +555,10 @@ bool CannedMessageModule::isSelectEvent(const InputEvent *event)
+@@ -520,6 +584,10 @@ bool CannedMessageModule::isSelectEvent(const InputEvent *event)
  
  bool CannedMessageModule::handleTabSwitch(const InputEvent *event)
  {
@@ -616,7 +1059,7 @@ index 7d52893..cd0e1ab 100644
      if (event->kbchar != 0x09)
          return false;
  
-@@ -539,6 +578,7 @@ bool CannedMessageModule::handleTabSwitch(const InputEvent *event)
+@@ -539,6 +607,7 @@ bool CannedMessageModule::handleTabSwitch(const InputEvent *event)
      notifyObservers(&e);
      screen->forceDisplay();
      return true;
@@ -624,7 +1067,7 @@ index 7d52893..cd0e1ab 100644
  }
  
  int CannedMessageModule::handleDestinationSelectionInput(const InputEvent *event, bool isUp, bool isDown, bool isSelect)
-@@ -701,8 +741,13 @@ bool CannedMessageModule::handleMessageSelectorInput(const InputEvent *event, bo
+@@ -701,8 +770,13 @@ bool CannedMessageModule::handleMessageSelectorInput(const InputEvent *event, bo
          updateState(CANNED_MESSAGE_RUN_STATE_ACTION_DOWN);
          handled = true;
      } else if (isSelect) {
@@ -638,7 +1081,7 @@ index 7d52893..cd0e1ab 100644
          // [Select Destination] triggers destination selection UI
          if (strcmp(current, "[Select Destination]") == 0) {
              returnToCannedList = true;
-@@ -713,6 +758,7 @@ bool CannedMessageModule::handleMessageSelectorInput(const InputEvent *event, bo
+@@ -713,6 +787,7 @@ bool CannedMessageModule::handleMessageSelectorInput(const InputEvent *event, bo
              screen->forceDisplay();
              return true;
          }
@@ -646,88 +1089,290 @@ index 7d52893..cd0e1ab 100644
  
          // [Exit] returns to the main/inactive screen
          if (strcmp(current, "[Exit]") == 0) {
-@@ -1035,8 +1081,38 @@ int CannedMessageModule::handleEmotePickerInput(const InputEvent *event)
+@@ -746,9 +821,16 @@ bool CannedMessageModule::handleMessageSelectorInput(const InputEvent *event, bo
+                 } else {
+                     snprintf(headerBuffer, sizeof(headerBuffer), "To: @%s", getNodeName(this->dest));
+                 }
++#ifdef MESHTASTIC_KIDLOCK
++                screen->showTextInput(headerBuffer, this->freetext.c_str(), 300000, [this](const std::string &text) {
++                    if (!text.empty()) {
++                        this->freetext = text.c_str();
++                        this->cursor = this->freetext.length();
++#else
+                 screen->showTextInput(headerBuffer, "", 300000, [this](const std::string &text) {
+                     if (!text.empty()) {
+                         this->freetext = text.c_str();
++#endif
+                         this->payload = CANNED_MESSAGE_RUN_STATE_FREETEXT;
+                         updateState(CANNED_MESSAGE_RUN_STATE_SENDING_ACTIVE);
+                         currentMessageIndex = -1;
+@@ -1035,18 +1117,129 @@ int CannedMessageModule::handleEmotePickerInput(const InputEvent *event)
      return 0;
  }
  
 +#ifdef MESHTASTIC_KIDLOCK
-+void CannedMessageModule::resendTextToPrimary(const char *message)
++void CannedMessageModule::resendTextToPrimary(const char *message, uint32_t sourceSeq)
 +{
-+    if (!message || !*message)
++    if (!message || !*message || isSendingOrDisabled()) {
 +        return;
-+    if (isSendingOrDisabled())
-+        return;
++    }
++
 +    size_t len = strnlen(message, MAX_MESSAGE_SIZE - 1);
-+    if (len == 0)
++    // Strip any incomplete or RFC 3629-invalid trailing UTF-8 sequence even when message is already
++    // NUL-terminated at MAX_MESSAGE_SIZE - 1 (e.g. a clipped history record), keeping valid codepoints.
++    size_t i = len;
++    while (i > 0 && (static_cast<unsigned char>(message[i - 1]) & 0xC0) == 0x80) {
++        --i;
++    }
++    if (i == 0) {
++        len = 0;
++    } else {
++        const size_t leadIdx = i - 1;
++        const unsigned char lead = static_cast<unsigned char>(message[leadIdx]);
++        size_t expectedLen = 0;
++        if (lead <= 0x7F) {
++            expectedLen = 1;
++        } else if (lead >= 0xC2 && lead <= 0xDF) {
++            expectedLen = 2;
++        } else if (lead >= 0xE0 && lead <= 0xEF) {
++            expectedLen = 3;
++        } else if (lead >= 0xF0 && lead <= 0xF4) {
++            expectedLen = 4;
++        }
++        const size_t actualLen = len - leadIdx;
++        bool validSuffix = (expectedLen > 0 && actualLen >= expectedLen);
++        if (validSuffix && expectedLen >= 3) {
++            const unsigned char b1 = static_cast<unsigned char>(message[leadIdx + 1]);
++            if ((lead == 0xE0 && b1 < 0xA0) || (lead == 0xED && b1 > 0x9F) || (lead == 0xF0 && b1 < 0x90) ||
++                (lead == 0xF4 && b1 > 0x8F)) {
++                validSuffix = false;
++            }
++        }
++        if (!validSuffix) {
++            len = leadIdx;
++        } else if (actualLen > expectedLen) {
++            len = leadIdx + expectedLen;
++        }
++    }
++    if (len == 0) {
 +        return;
-+    char safeBuf[MAX_MESSAGE_SIZE];
-+    memcpy(safeBuf, message, len);
-+    safeBuf[len] = '\0';
-+    this->currentMessageIndex = -1;
-+    this->dest = NODENUM_BROADCAST;
-+    this->channel = 0;
-+    this->freetext = safeBuf;
-+    this->cursor = len;
-+    this->payload = 0;
++    }
++
++    this->pendingResendSourceSeq = sourceSeq;
++    this->pendingResendText.assign(message, len);
 +    this->pendingResend = true;
-+    this->updateState(CANNED_MESSAGE_RUN_STATE_SENDING_ACTIVE);
-+    // Defer to the next cooperative mainController tick so NotificationRenderer::resetBanner() unwinds first
++    // Defer to the next cooperative runOnce() tick so NotificationRenderer::resetBanner() unwinds first
 +    this->setIntervalFromNow(0);
 +}
 +#endif
 +
++#ifdef MESHTASTIC_KIDLOCK
++bool CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const char *message, bool wantReplies)
++#else
  void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const char *message, bool wantReplies)
++#endif
  {
 +#ifdef MESHTASTIC_KIDLOCK
++    if (!message || !*message || !service)
++        return false;
 +    dest = NODENUM_BROADCAST;
 +    channel = 0;
-+#endif
++#else
      lastDest = dest;
      lastChannel = channel;
      lastDestSet = true;
-@@ -1050,6 +1126,9 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
-     this->lastSentNode = dest;
-     this->incoming = dest;
++#endif
+ 
+     meshtastic_MeshPacket *p = allocDataPacket();
++#ifdef MESHTASTIC_KIDLOCK
++    if (!p)
++        return false;
++#endif
+     p->to = dest;
+     p->channel = channel;
+     p->want_ack = true;
+     p->decoded.dest = dest; // Mirror picker: NODENUM_BROADCAST or node->num
  
 +#ifdef MESHTASTIC_KIDLOCK
 +    p->pki_encrypted = false;
++
++    // Copy payload safely within protobuf limits
++    const size_t copyLen = strnlen(message, sizeof(p->decoded.payload.bytes));
++    p->decoded.payload.size = copyLen;
++    memcpy(p->decoded.payload.bytes, message, copyLen);
++
++    if (moduleConfig.canned_message.send_bell && p->decoded.payload.size < meshtastic_Constants_DATA_PAYLOAD_LEN) {
++        p->decoded.payload.bytes[p->decoded.payload.size++] = 7;
++        if (p->decoded.payload.size < sizeof(p->decoded.payload.bytes)) {
++            p->decoded.payload.bytes[p->decoded.payload.size] = '\0';
++        }
++    }
++
++    // Send to mesh before updating ACK tracking so a rejected send leaves prior ACK context intact.
++    const PacketId sentPacketId = p->id;
++    const ErrorCode sendResult = service->sendToMesh(p, RX_SRC_LOCAL, true);
++    if (sendResult != ERRNO_OK && sendResult != ERRNO_SHOULD_RELEASE) {
++        if (screen && canShowTransientBanner()) {
++            screen->showSimpleBanner("Send failed", 2000);
++        }
++        return false;
++    }
++
++    lastDest = dest;
++    lastChannel = channel;
++    lastDestSet = true;
++    this->lastSentNode = dest;
++    this->incoming = dest;
++    this->lastRequestId = sentPacketId;
++
++    // Show banner immediately unless an interactive overlay (menu, picker, keyboard, alert) owns the screen
++    if (screen && canShowTransientBanner()) {
++        graphics::BannerOverlayOptions opts;
++        opts.message = "Sending...";
++        opts.durationMs = 2000;
++        screen->showOverlayBanner(opts);
++    }
 +#else
-     // Manually find the node by number to check PKI capability
-     meshtastic_NodeInfoLite *node = nullptr;
-     size_t numMeshNodes = nodeDB->getNumMeshNodes();
-@@ -1066,6 +1145,7 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
-         p->pki_encrypted = true;
-         p->channel = 0; // force PKI
+     this->lastSentNode = dest;
+     this->incoming = dest;
+ 
+@@ -1091,6 +1284,7 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+         opts.durationMs = 2000;
+         screen->showOverlayBanner(opts);
      }
 +#endif
  
-     // Track this packet’s request ID for matching ACKs
-     this->lastRequestId = p->id;
-@@ -1168,6 +1248,23 @@ int32_t CannedMessageModule::runOnce()
-         return INT32_MAX;
+     // Save outgoing message
+     StoredMessage sm;
+@@ -1124,8 +1318,15 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+         }
      }
- 
+     sm.ackStatus = AckStatus::NONE;
 +#ifdef MESHTASTIC_KIDLOCK
-+    // Handle deferred 1-click Resend Failed without emitting REGENERATE_FRAMESET (keeps focus on TextMessage)
++    sm.requestId = sentPacketId;
++#endif
+ 
+     messageStore.addLiveMessage(std::move(sm));
++#ifdef MESHTASTIC_KIDLOCK
++    this->waitingForAck = messageStore.hasAwaitingAck();
++    this->resendCompletionPending = false;
++#endif
+ 
+     // Auto-switch thread view on outgoing message
+     if (sm.type == MessageType::BROADCAST) {
+@@ -1143,10 +1344,42 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+     UIFrameEvent e;
+     e.action = UIFrameEvent::Action::SWITCH_TO_TEXTMESSAGE;
+     notifyObservers(&e);
++#ifdef MESHTASTIC_KIDLOCK
++    return true;
++#endif
+ }
+ 
+ int32_t CannedMessageModule::runOnce()
+ {
++#ifdef MESHTASTIC_KIDLOCK
++    // Handle deferred 1-click Resend Failed before INACTIVE early return so runState stays clean
++    // until sendText() succeeds, without emitting REGENERATE_FRAMESET (keeps focus on TextMessage).
 +    if (this->pendingResend) {
 +        this->pendingResend = false;
-+        if (this->freetext.length() > 0) {
-+            sendText(NODENUM_BROADCAST, 0, this->freetext.c_str(), true);
-+            this->payload = 0; // Clear sendText's wantReplies flag so the 2s tick cleanly returns to INACTIVE
-+        } else {
-+            this->updateState(CANNED_MESSAGE_RUN_STATE_INACTIVE);
++        const uint32_t resendSourceSeq = this->pendingResendSourceSeq;
++        this->pendingResendSourceSeq = 0;
++        std::string resendBody;
++        resendBody.swap(this->pendingResendText);
++        if (this->runState != CANNED_MESSAGE_RUN_STATE_DISABLED && !resendBody.empty()) {
++            if (resendSourceSeq != 0) {
++                const StoredMessage *source = messageStore.findBySeq(resendSourceSeq);
++                if (!source || (source->ackStatus != AckStatus::NACKED && source->ackStatus != AckStatus::TIMEOUT)) {
++                    return INT32_MAX;
++                }
++            }
++            if (sendText(NODENUM_BROADCAST, 0, resendBody.c_str(), true)) {
++                // Clear sendText()'s wantReplies payload so the 2s completion tick transitions
++                // straight to INACTIVE without emitting REGENERATE_FRAMESET or clearing a retained draft.
++                this->payload = 0;
++                this->currentMessageIndex = -1;
++                this->resendCompletionPending = true;
++                return 2000;
++            }
 +        }
-+        this->currentMessageIndex = -1;
-+        this->freetext = "";
-+        this->cursor = 0;
-+        return 2000;
++        return INT32_MAX;
 +    }
 +#endif
 +
-     // Handle delayed virtual keyboard message sending
-     if (this->runState == CANNED_MESSAGE_RUN_STATE_SENDING_ACTIVE && this->payload == CANNED_MESSAGE_RUN_STATE_FREETEXT) {
+     if (this->runState == CANNED_MESSAGE_RUN_STATE_DESTINATION_SELECTION && needsUpdate) {
+         updateDestinationSelectionList();
+         needsUpdate = false;
+@@ -1173,6 +1406,25 @@ int32_t CannedMessageModule::runOnce()
          // Virtual keyboard message sending case - text was not empty
-@@ -1262,11 +1359,18 @@ int32_t CannedMessageModule::runOnce()
+         if (this->freetext.length() > 0) {
+             LOG_INFO("Processing delayed virtual keyboard send: '%s'", this->freetext.c_str());
++#ifdef MESHTASTIC_KIDLOCK
++            // Clean up virtual keyboard before sending so sendText()'s "Sending..." or "Send failed" banner stays visible
++            if (graphics::NotificationRenderer::virtualKeyboard) {
++                LOG_INFO("Cleaning up virtual keyboard after message send");
++                graphics::OnScreenKeyboardModule::instance().stop(false);
++                graphics::NotificationRenderer::resetBanner();
++            }
++
++            if (!sendText(this->dest, this->channel, this->freetext.c_str(), true)) {
++                // Keep the user's draft in freetext and leave the failure banner visible
++                this->payload = 0;
++                this->currentMessageIndex = -1;
++                this->updateState(CANNED_MESSAGE_RUN_STATE_INACTIVE);
++                UIFrameEvent failEvt;
++                failEvt.action = UIFrameEvent::Action::REGENERATE_FRAMESET;
++                this->notifyObservers(&failEvt);
++                return INT32_MAX;
++            }
++#else
+             sendText(this->dest, this->channel, this->freetext.c_str(), true);
+ 
+             // Clean up virtual keyboard after sending
+@@ -1181,6 +1433,7 @@ int32_t CannedMessageModule::runOnce()
+                 graphics::OnScreenKeyboardModule::instance().stop(false);
+                 graphics::NotificationRenderer::resetBanner();
+             }
++#endif
+ 
+             // Clear payload to indicate virtual keyboard processing is complete
+             // But keep SENDING_ACTIVE state to show "Sending..." screen for 2 seconds
+@@ -1216,8 +1469,16 @@ int32_t CannedMessageModule::runOnce()
+     else if (this->runState == CANNED_MESSAGE_RUN_STATE_SENDING_ACTIVE && this->payload == 0) {
+         this->updateState(CANNED_MESSAGE_RUN_STATE_INACTIVE);
+         this->currentMessageIndex = -1;
++#ifdef MESHTASTIC_KIDLOCK
++        if (!this->resendCompletionPending) {
++            this->freetext = "";
++            this->cursor = 0;
++        }
++        this->resendCompletionPending = false;
++#else
+         this->freetext = "";
+         this->cursor = 0;
++#endif
+         return INT32_MAX;
+     } else if (((this->runState == CANNED_MESSAGE_RUN_STATE_ACTIVE) || (this->runState == CANNED_MESSAGE_RUN_STATE_FREETEXT)) &&
+                !Throttle::isWithinTimespanMs(this->lastTouchMillis, INACTIVATE_AFTER_MS)) {
+@@ -1243,7 +1504,17 @@ int32_t CannedMessageModule::runOnce()
+             this->updateState(CANNED_MESSAGE_RUN_STATE_INACTIVE);
+         } else if (this->payload == CANNED_MESSAGE_RUN_STATE_FREETEXT) {
+             if (this->freetext.length() > 0) {
++#ifdef MESHTASTIC_KIDLOCK
++                if (!sendText(this->dest, this->channel, this->freetext.c_str(), true)) {
++                    // Keep the user's draft in freetext and leave the failure banner visible; clear payload
++                    // so FREETEXT does not interpret CANNED_MESSAGE_RUN_STATE_FREETEXT (9) as INPUT_BROKER_MSG_TAB.
++                    this->payload = 0;
++                    this->updateState(CANNED_MESSAGE_RUN_STATE_FREETEXT, true);
++                    return INT32_MAX;
++                }
++#else
+                 sendText(this->dest, this->channel, this->freetext.c_str(), true);
++#endif
+ 
+                 // Clean up state but *don’t* deactivate yet
+                 this->currentMessageIndex = -1;
+@@ -1262,15 +1533,33 @@ int32_t CannedMessageModule::runOnce()
                  this->updateState(CANNED_MESSAGE_RUN_STATE_INACTIVE);
              }
          } else {
@@ -746,7 +1391,22 @@ index 7d52893..cd0e1ab 100644
                  if (strcmp(this->messages[this->currentMessageIndex], "~") == 0) {
                      return INT32_MAX;
                  } else {
-@@ -1306,6 +1410,9 @@ int32_t CannedMessageModule::runOnce()
++#ifdef MESHTASTIC_KIDLOCK
++                    if (!sendText(this->dest, this->channel, this->messages[this->currentMessageIndex], true)) {
++                        this->payload = 0;
++                        this->currentMessageIndex = -1;
++                        this->updateState(CANNED_MESSAGE_RUN_STATE_INACTIVE);
++                        e.action = UIFrameEvent::Action::REGENERATE_FRAMESET;
++                        this->notifyObservers(&e);
++                        return INT32_MAX;
++                    }
++#else
+                     sendText(this->dest, this->channel, this->messages[this->currentMessageIndex], true);
++#endif
+ 
+                     // Clean up state
+                     this->currentMessageIndex = -1;
+@@ -1306,6 +1595,9 @@ int32_t CannedMessageModule::runOnce()
          // Only auto-highlight [Select Destination] if we’re ACTIVELY browsing,
          // not when coming back from a sent message.
          if (this->runState == CANNED_MESSAGE_RUN_STATE_ACTIVE) {
@@ -756,7 +1416,7 @@ index 7d52893..cd0e1ab 100644
              int selectDestination = 0;
              for (int i = 0; i < this->messagesCount; ++i) {
                  if (strcmp(this->messages[i], "[Select Destination]") == 0) {
-@@ -1314,6 +1421,7 @@ int32_t CannedMessageModule::runOnce()
+@@ -1314,20 +1606,25 @@ int32_t CannedMessageModule::runOnce()
                  }
              }
              this->currentMessageIndex = selectDestination;
@@ -764,15 +1424,199 @@ index 7d52893..cd0e1ab 100644
              e.action = UIFrameEvent::Action::REGENERATE_FRAMESET;
          }
      } else if (this->runState == CANNED_MESSAGE_RUN_STATE_ACTION_UP) {
+         if (this->messagesCount > 0) {
+             this->currentMessageIndex = getPrevIndex();
++#ifndef MESHTASTIC_KIDLOCK
+             this->freetext = "";
+             this->cursor = 0;
++#endif
+             this->updateState(CANNED_MESSAGE_RUN_STATE_ACTIVE);
+         }
+     } else if (this->runState == CANNED_MESSAGE_RUN_STATE_ACTION_DOWN) {
+         if (this->messagesCount > 0) {
+             this->currentMessageIndex = this->getNextIndex();
++#ifndef MESHTASTIC_KIDLOCK
+             this->freetext = "";
+             this->cursor = 0;
++#endif
+             this->updateState(CANNED_MESSAGE_RUN_STATE_ACTIVE);
+         }
+     } else if (this->runState == CANNED_MESSAGE_RUN_STATE_FREETEXT || this->runState == CANNED_MESSAGE_RUN_STATE_ACTIVE) {
+@@ -1669,6 +1966,11 @@ void CannedMessageModule::drawEnterIcon(OLEDDisplay *display, int x, int y, floa
+ // This prevents the left & right keys being used for nav. between screen frames during text entry.
+ bool CannedMessageModule::interceptingKeyboardInput()
+ {
++#ifdef MESHTASTIC_KIDLOCK
++    if (pendingResend) {
++        return true;
++    }
++#endif
+     switch (runState) {
+     case CANNED_MESSAGE_RUN_STATE_DISABLED:
+     case CANNED_MESSAGE_RUN_STATE_INACTIVE:
+@@ -2149,8 +2451,135 @@ static const char *getSignalGrade(float snr, int32_t rssi, float snrLimit, int &
+     }
+ }
+ 
++#ifdef MESHTASTIC_KIDLOCK
++bool CannedMessageModule::hasTrackedAckInterest() const
++{
++    return messageStore.hasTrackedAckInterest();
++}
++#endif
++
+ ProcessMessage CannedMessageModule::handleReceived(const meshtastic_MeshPacket &mp)
+ {
++#ifdef MESHTASTIC_KIDLOCK
++    // Only process routing ACK/NACK packets that are responses to our tracked outbound sends in MessageStore
++    if (mp.decoded.portnum == meshtastic_PortNum_ROUTING_APP && mp.to == nodeDB->getNodeNum() && mp.decoded.request_id != 0) {
++        const StoredMessage *trackedMsg = messageStore.findTrackedByRequestId(mp.decoded.request_id);
++        if (trackedMsg) {
++            // Decode the routing response and require an explicit error_reason variant
++            meshtastic_Routing decoded = meshtastic_Routing_init_default;
++            if (!pb_decode_from_bytes(mp.decoded.payload.bytes, mp.decoded.payload.size, meshtastic_Routing_fields, &decoded) ||
++                decoded.which_variant != meshtastic_Routing_error_reason_tag) {
++                return ProcessMessage::CONTINUE;
++            }
++
++            // Copy row metadata before mutating MessageStore
++            const uint32_t trackedSeq = trackedMsg->seq;
++            const NodeNum trackedDest = trackedMsg->dest;
++            const ChannelIndex trackedChannel = trackedMsg->channelIndex;
++            const bool awaitingResult =
++                (trackedMsg->ackStatus == AckStatus::NONE || trackedMsg->ackStatus == AckStatus::RELAYED);
++
++            // Determine ACK/NACK status against the matched send's original destination & channel
++            const bool isAck = (decoded.error_reason == meshtastic_Routing_Error_NONE);
++            const bool wasBroadcast = (trackedDest == NODENUM_BROADCAST);
++            const bool isFromDest = (mp.from == trackedDest);
++
++            // A late valid delivery ACK after an earlier NAK retires that exact failed row without
++            // disturbing a newer active send's UI banner or ACK state.
++            if (!awaitingResult) {
++                if (isAck && (wasBroadcast || isFromDest)) {
++                    messageStore.updateAckStatusBySeq(trackedSeq, AckStatus::ACKED);
++                }
++                return ProcessMessage::CONTINUE;
++            }
++
++            // Identify the responding node
++            const NodeNum bannerNode = (wasBroadcast && mp.from != nodeDB->getNodeNum()) ? mp.from : trackedDest;
++            this->incoming = bannerNode;
++
++            // Final ACK/NACK logic for this tracked send
++            AckStatus newStatus = AckStatus::NACKED;
++            if ((wasBroadcast || isFromDest) && isAck) {
++                this->ack = true;
++                newStatus = AckStatus::ACKED;
++            } else if (isAck) {
++                // A relay ACK is not a delivery, so stay awaitingResult for the destination's final ACK/NACK.
++                this->ack = false;
++                newStatus = AckStatus::RELAYED;
++            } else {
++                // Explicit failure: keep requestId on the row so a late valid delivery ACK can still retire it.
++                this->ack = false;
++                newStatus = AckStatus::NACKED;
++            }
++
++            messageStore.updateAckStatusBySeq(trackedSeq, newStatus);
++            this->waitingForAck = messageStore.hasAwaitingAck();
++
++            // Capture radio metrics
++            this->lastRxRssi = mp.rx_rssi;
++            this->lastRxSnr = mp.rx_snr;
++
++            // Show overlay banner using the matched send's destination & channel, without replacing an open menu/picker/keyboard
++            if (screen && canShowTransientBanner() && screen->getDisplayDevice()) {
++                auto *display = screen->getDisplayDevice();
++                graphics::BannerOverlayOptions opts;
++                static char buf[128];
++
++                const char *channelName = channels.getName(trackedChannel);
++                const char *src = getNodeName(bannerNode);
++                char nodeName[48];
++                strncpy(nodeName, src ? src : "", sizeof(nodeName) - 4);
++                nodeName[sizeof(nodeName) - 4] = '\0';
++
++                int availWidth =
++                    display->getWidth() - ((graphics::currentResolution == graphics::ScreenResolution::High) ? 60 : 30);
++                if (availWidth < 0)
++                    availWidth = 0;
++
++                size_t origLen = strlen(nodeName);
++                while (nodeName[0] && display->getStringWidth(nodeName) > availWidth) {
++                    nodeName[strlen(nodeName) - 1] = '\0';
++                }
++                if (strlen(nodeName) < origLen) {
++                    strcat(nodeName, "...");
++                }
++
++                // Calculate signal quality and bars based on preset, SNR, and RSSI
++                float snrLimit = getSnrLimit(config.lora.modem_preset);
++                int bars = 0;
++                const char *qualityLabel = getSignalGrade(this->lastRxSnr, this->lastRxRssi, snrLimit, bars);
++
++                if (this->ack) {
++                    if (wasBroadcast) {
++                        snprintf(buf, sizeof(buf), "Message sent to\n#%s\n\nSignal: %s",
++                                 (channelName && channelName[0]) ? channelName : "unknown", qualityLabel);
++                    } else {
++                        snprintf(buf, sizeof(buf), "DM sent to\n@%s\n\nSignal: %s",
++                                 nodeName[0] ? nodeName : "unknown", qualityLabel);
++                    }
++                } else if (isAck && !isFromDest) {
++                    // Relay ACK banner
++                    snprintf(buf, sizeof(buf), "DM Relayed\n(Status Unknown)\n%s\n\nSignal: %s",
++                             nodeName[0] ? nodeName : "unknown", qualityLabel);
++                } else {
++                    if (wasBroadcast) {
++                        snprintf(buf, sizeof(buf), "Message failed to\n#%s",
++                                 (channelName && channelName[0]) ? channelName : "unknown");
++                    } else {
++                        snprintf(buf, sizeof(buf), "DM failed to\n@%s", nodeName[0] ? nodeName : "unknown");
++                    }
++                }
++
++                opts.message = buf;
++                opts.durationMs = 3000;
++                graphics::bannerSignalBars = bars; // tell banner renderer how many bars to draw
++                screen->showOverlayBanner(opts);   // this triggers drawNotificationBox()
++            }
++        }
++    }
++
++    return ProcessMessage::CONTINUE;
++#else
+     // Only process routing ACK/NACK packets that are responses to our own outbound
+     if (mp.decoded.portnum == meshtastic_PortNum_ROUTING_APP && waitingForAck && mp.to == nodeDB->getNodeNum() &&
+         mp.decoded.request_id == this->lastRequestId) // only ACKs for our last sent packet
+@@ -2271,6 +2700,7 @@ ProcessMessage CannedMessageModule::handleReceived(const meshtastic_MeshPacket &
+     }
+ 
+     return ProcessMessage::CONTINUE;
++#endif
+ }
+ 
+ void CannedMessageModule::loadProtoForModule()
 diff --git a/src/modules/CannedMessageModule.h b/src/modules/CannedMessageModule.h
-index f6cb4d0..e7aff8b 100644
+index f6cb4d0..0a70982 100644
 --- a/src/modules/CannedMessageModule.h
 +++ b/src/modules/CannedMessageModule.h
-@@ -52,11 +52,22 @@ struct NodeEntry {
+@@ -2,6 +2,9 @@
+ #if HAS_SCREEN
+ #include "ProtobufModule.h"
+ #include "input/InputBroker.h"
++#ifdef MESHTASTIC_KIDLOCK
++#include <string>
++#endif
+ 
+ // ============================
+ //        Enums & Defines
+@@ -52,11 +55,22 @@ struct NodeEntry {
  class CannedMessageModule : public SinglePortModule, public Observable<const UIFrameEvent *>, private concurrency::OSThread
  {
    public:
-+#ifdef UNIT_TEST
++#if defined(UNIT_TEST) && defined(MESHTASTIC_KIDLOCK)
 +    friend class KidlockTestShim;
 +#endif
      CannedMessageModule();
@@ -786,17 +1630,50 @@ index f6cb4d0..e7aff8b 100644
 +        return pendingResend || runState == CANNED_MESSAGE_RUN_STATE_SENDING_ACTIVE ||
 +               runState == CANNED_MESSAGE_RUN_STATE_DISABLED;
 +    }
-+    void resendTextToPrimary(const char *message);
++    void resendTextToPrimary(const char *message, uint32_t sourceSeq = 0);
 +#endif
  
      // === Emote Picker navigation ===
      int emotePickerIndex = 0; // Tracks currently selected emote in the picker
-@@ -169,6 +180,9 @@ class CannedMessageModule : public SinglePortModule, public Observable<const UIF
+@@ -96,7 +110,11 @@ class CannedMessageModule : public SinglePortModule, public Observable<const UIF
+             lastRxRssi = p->rx_rssi;
+         if (p->rx_snr > 0)
+             lastRxSnr = p->rx_snr;
++#ifdef MESHTASTIC_KIDLOCK
++        return (p->decoded.portnum == meshtastic_PortNum_ROUTING_APP) ? hasTrackedAckInterest() : false;
++#else
+         return (p->decoded.portnum == meshtastic_PortNum_ROUTING_APP) ? waitingForAck : false;
++#endif
+     }
+ 
+   protected:
+@@ -104,7 +122,11 @@ class CannedMessageModule : public SinglePortModule, public Observable<const UIF
+     virtual int32_t runOnce() override;
+ 
+     // === Transmission ===
++#ifdef MESHTASTIC_KIDLOCK
++    bool sendText(NodeNum dest, ChannelIndex channel, const char *message, bool wantReplies);
++#else
+     void sendText(NodeNum dest, ChannelIndex channel, const char *message, bool wantReplies);
++#endif
+     void drawHeader(OLEDDisplay *display, int16_t x, int16_t y, char *buffer);
+     int splitConfiguredMessages();
+     int getNextIndex();
+@@ -166,9 +188,18 @@ class CannedMessageModule : public SinglePortModule, public Observable<const UIF
+     float lastRxSnr = 0;        // SNR from last received ACK (used for diagnostics/UI)
+     int32_t lastRxRssi = 0;     // RSSI from last received ACK (used for diagnostics/UI)
+     uint32_t lastRequestId = 0; // tracks the request_id of our last sent packet
++#ifdef MESHTASTIC_KIDLOCK
++    bool hasTrackedAckInterest() const;
++#endif
  
      // === State Tracking ===
      cannedMessageModuleRunState runState = CANNED_MESSAGE_RUN_STATE_INACTIVE;
 +#ifdef MESHTASTIC_KIDLOCK
 +    bool pendingResend = false;
++    bool resendCompletionPending = false;
++    uint32_t pendingResendSourceSeq = 0;
++    std::string pendingResendText;
 +#endif
      char highlight = 0x00;
      char payload = 0x00;
@@ -881,10 +1758,10 @@ index 7e07414..9cfbda0 100644
          // No other input events handled here
 diff --git a/test/test_kidlock/test_main.cpp b/test/test_kidlock/test_main.cpp
 new file mode 100644
-index 0000000..fa80d8f
+index 0000000..6e94254
 --- /dev/null
 +++ b/test/test_kidlock/test_main.cpp
-@@ -0,0 +1,1241 @@
+@@ -0,0 +1,2025 @@
 +#include "MeshTypes.h"
 +#include "TestUtil.h"
 +#include <unity.h>
@@ -899,6 +1776,7 @@ index 0000000..fa80d8f
 +#include "GPSStatus.h"
 +#include "PowerStatus.h"
 +#include "Router.h"
++#include "SPILock.h"
 +#include "airtime.h"
 +#include "graphics/Screen.h"
 +#include "graphics/SharedUIDisplay.h"
@@ -912,6 +1790,8 @@ index 0000000..fa80d8f
 +#include "input/InputBroker.h"
 +#include "main.h"
 +#include "mesh/generated/meshtastic/cannedmessages.pb.h"
++#include "mesh/generated/meshtastic/mesh.pb.h"
++#include <pb_encode.h>
 +#include "modules/CannedMessageModule.h"
 +#include "modules/ExternalNotificationModule.h"
 +#include "modules/SystemCommandsModule.h"
@@ -933,11 +1813,10 @@ index 0000000..fa80d8f
 +class MockOLEDDisplay : public OLEDDisplay
 +{
 +  public:
-+    MockOLEDDisplay()
++    explicit MockOLEDDisplay(uint16_t w = 128, uint16_t h = 128)
 +    {
-+        setGeometry(GEOMETRY_RAWMODE, 128, 128);
-+        allocateBuffer();
-+        clear();
++        setGeometry(GEOMETRY_RAWMODE, w, h);
++        init();
 +    }
 +    void display(void) override {}
 +    int getBufferOffset(void) override { return 0; }
@@ -1070,17 +1949,40 @@ index 0000000..fa80d8f
 +        cm.dest = d;
 +        cm.channel = ch;
 +    }
-+    static void callSendText(CannedMessageModule &cm, NodeNum d, ChannelIndex ch, const char *msg)
++    static bool callSendText(CannedMessageModule &cm, NodeNum d, ChannelIndex ch, const char *msg)
 +    {
-+        cm.sendText(d, ch, msg, true);
++        return cm.sendText(d, ch, msg, true);
 +    }
++    static bool callWantPacket(CannedMessageModule &cm, const meshtastic_MeshPacket *p) { return cm.wantPacket(p); }
++    static ProcessMessage callHandleReceived(CannedMessageModule &cm, const meshtastic_MeshPacket &mp)
++    {
++        return cm.handleReceived(mp);
++    }
++    static bool callInterceptingKeyboard(CannedMessageModule &cm) { return cm.interceptingKeyboardInput(); }
++    static String getFreetext(const CannedMessageModule &cm) { return cm.freetext; }
++    static void setFreetext(CannedMessageModule &cm, const char *s)
++    {
++        cm.freetext = s;
++        cm.cursor = cm.freetext.length();
++    }
++    static unsigned int getCursor(const CannedMessageModule &cm) { return cm.cursor; }
++    static char getPayload(const CannedMessageModule &cm) { return cm.payload; }
++    static bool getWaitingForAck(const CannedMessageModule &cm) { return cm.waitingForAck; }
++    static bool isResendCompletionPending(const CannedMessageModule &cm) { return cm.resendCompletionPending; }
 +    static NodeNum getLastSentNode(const CannedMessageModule &cm) { return cm.lastSentNode; }
 +    static void resetCannedState(CannedMessageModule &cm)
 +    {
 +        cm.runState = CANNED_MESSAGE_RUN_STATE_INACTIVE;
 +        cm.currentMessageIndex = -1;
 +        cm.freetext = "";
++        cm.cursor = 0;
 +        cm.payload = 0;
++        cm.pendingResend = false;
++        cm.resendCompletionPending = false;
++        cm.pendingResendSourceSeq = 0;
++        cm.pendingResendText.clear();
++        cm.waitingForAck = false;
++        cm.lastRequestId = 0;
 +    }
 +};
 +
@@ -1100,33 +2002,47 @@ index 0000000..fa80d8f
 +    NodeNum lastTo = 0;
 +    ChannelIndex lastCh = 99;
 +    bool lastPki = true;
++    uint32_t lastPacketId = 0;
++    size_t lastPayloadSize = 0;
 +    int sendCount = 0;
-+    char lastPayload[128] = {0};
++    ErrorCode nextSendError = ERRNO_OK;
++    char lastPayload[256] = {0};
 +
 +    void resetCapture()
 +    {
 +        lastTo = 0;
 +        lastCh = 99;
 +        lastPki = true;
++        lastPacketId = 0;
++        lastPayloadSize = 0;
 +        sendCount = 0;
++        nextSendError = ERRNO_OK;
 +        lastPayload[0] = '\0';
 +    }
 +
 +    ErrorCode send(meshtastic_MeshPacket *p) override
 +    {
++        if (nextSendError != ERRNO_OK) {
++            ErrorCode err = nextSendError;
++            nextSendError = ERRNO_OK;
++            if (p)
++                packetPool.release(p);
++            return err;
++        }
 +        if (p) {
 +            lastTo = p->to;
 +            lastCh = p->channel;
 +            lastPki = p->pki_encrypted;
++            lastPacketId = p->id;
++            lastPayloadSize = p->decoded.payload.size;
 +            size_t n = p->decoded.payload.size;
 +            if (n >= sizeof(lastPayload))
 +                n = sizeof(lastPayload) - 1;
 +            memcpy(lastPayload, p->decoded.payload.bytes, n);
 +            lastPayload[n] = '\0';
 +            sendCount++;
-+            packetPool.release(p);
 +        }
-+        return ERRNO_OK;
++        return ERRNO_SHOULD_RELEASE;
 +    }
 +};
 +
@@ -1182,6 +2098,9 @@ index 0000000..fa80d8f
 +
 +static void initSingletonsOnce()
 +{
++    if (!spiLock)
++        spiLock = new concurrency::Lock();
++
 +    testNodeDB = new KidlockMockNodeDB();
 +    nodeDB = testNodeDB;
 +
@@ -1786,10 +2705,11 @@ index 0000000..fa80d8f
 +    graphics::NotificationRenderer::alertBannerCallback(resendEnumVal);
 +    graphics::NotificationRenderer::resetBanner();
 +
-+    // While delayed 50ms send is pending, menu must NOT offer duplicate Resend Failed
++    // While deferred resend is pending, menu must NOT offer duplicate Resend Failed
 +    TEST_ASSERT_TRUE(testCanned->isSendingOrDisabled());
 +    graphics::menuHandler::messageResponseMenu();
 +    TEST_ASSERT_EQUAL_UINT8(3, graphics::NotificationRenderer::alertBannerOptions);
++    graphics::NotificationRenderer::resetBanner();
 +
 +    // Observe UIFrameEvent emissions during deferred resend: must switch to TextMessage and NEVER emit REGENERATE_FRAMESET
 +    struct FrameEventSpy {
@@ -1978,6 +2898,734 @@ index 0000000..fa80d8f
 +    TEST_ASSERT_EQUAL_INT(0, strncmp(ver, optstr(APP_VERSION_SHORT), (size_t)(lastDot - ver)));
 +}
 +
++
++static meshtastic_MeshPacket makeRoutingPacket(uint32_t requestId, NodeNum fromNode, meshtastic_Routing_Error err)
++{
++    meshtastic_MeshPacket mp = meshtastic_MeshPacket_init_zero;
++    mp.from = fromNode;
++    mp.to = nodeDB->getNodeNum();
++    mp.which_payload_variant = meshtastic_MeshPacket_decoded_tag;
++    mp.decoded.portnum = meshtastic_PortNum_ROUTING_APP;
++    mp.decoded.request_id = requestId;
++    mp.rx_rssi = -85;
++    mp.rx_snr = 6.5f;
++
++    meshtastic_Routing r = meshtastic_Routing_init_zero;
++    r.which_variant = meshtastic_Routing_error_reason_tag;
++    r.error_reason = err;
++    pb_ostream_t stream = pb_ostream_from_buffer(mp.decoded.payload.bytes, sizeof(mp.decoded.payload.bytes));
++    TEST_ASSERT_TRUE(pb_encode(&stream, meshtastic_Routing_fields, &r));
++    mp.decoded.payload.size = stream.bytes_written;
++    return mp;
++}
++
++static meshtastic_MeshPacket makeIncomingTextPacket(NodeNum fromNode, ChannelIndex ch, const char *body)
++{
++    meshtastic_MeshPacket mp = meshtastic_MeshPacket_init_zero;
++    mp.from = fromNode;
++    mp.to = NODENUM_BROADCAST;
++    mp.channel = ch;
++    mp.which_payload_variant = meshtastic_MeshPacket_decoded_tag;
++    mp.decoded.portnum = meshtastic_PortNum_TEXT_MESSAGE_APP;
++    size_t len = strlen(body);
++    memcpy(mp.decoded.payload.bytes, body, len);
++    mp.decoded.payload.size = len;
++    return mp;
++}
++
++// 31. Intervening incoming #LongFast and #Family messages before NAK still mark our Ch 0 row X and enable Resend Failed
++void test_intervening_longfast_message_before_nak_preserves_x_and_resend()
++{
++    TEST_ASSERT_TRUE(KidlockTestShim::callSendText(*testCanned, NODENUM_BROADCAST, 0, "At the park"));
++    TEST_ASSERT_EQUAL_INT(1, testRouter->sendCount);
++    const uint32_t pktId = testRouter->lastPacketId;
++    TEST_ASSERT_NOT_EQUAL_UINT32(0, pktId);
++    const uint32_t sentSeq = messageStore.getMessages().back().seq;
++    TEST_ASSERT_NOT_EQUAL_UINT32(0, sentSeq);
++    TEST_ASSERT_EQUAL(AckStatus::NONE, messageStore.getMessages().back().ackStatus);
++
++    // Complete 2s sending window
++    KidlockTestShim::callRunOnce(*testCanned);
++    graphics::NotificationRenderer::resetBanner();
++
++    // Intervening neighbor traffic on secondary #LongFast (ch 1) and #Family (ch 0)
++    messageStore.addFromPacket(makeIncomingTextPacket(0x33333333, 1, "Neighbor LongFast chatter"));
++    messageStore.addFromPacket(makeIncomingTextPacket(0x22222222, 0, "Mom checking in"));
++    TEST_ASSERT_EQUAL_size_t(3, messageStore.getMessages().size());
++    TEST_ASSERT_EQUAL_UINT32(0x22222222, messageStore.getMessages().back().sender);
++
++    // Clear dirty flag so we can verify NAK transition marks store dirty for autosave
++    messageStore.saveToFlash();
++    TEST_ASSERT_FALSE(messageStore.hasUnsavedChanges());
++
++    // Deliver MAX_RETRANSMIT NAK for pktId
++    meshtastic_MeshPacket nak = makeRoutingPacket(pktId, nodeDB->getNodeNum(), meshtastic_Routing_Error_MAX_RETRANSMIT);
++    TEST_ASSERT_TRUE(KidlockTestShim::callWantPacket(*testCanned, &nak));
++    KidlockTestShim::callHandleReceived(*testCanned, nak);
++
++    // Exact original row flipped to NACKED; intervening incoming rows stayed ACKED
++    const StoredMessage *row = messageStore.findBySeq(sentSeq);
++    TEST_ASSERT_NOT_NULL(row);
++    TEST_ASSERT_EQUAL(AckStatus::NACKED, row->ackStatus);
++    TEST_ASSERT_EQUAL(AckStatus::ACKED, messageStore.getMessages()[1].ackStatus);
++    TEST_ASSERT_EQUAL(AckStatus::ACKED, messageStore.getMessages()[2].ackStatus);
++    TEST_ASSERT_TRUE(messageStore.hasUnsavedChanges());
++    TEST_ASSERT_FALSE(KidlockTestShim::getWaitingForAck(*testCanned));
++    TEST_ASSERT_NOT_NULL(strstr(graphics::NotificationRenderer::alertBannerMessage, "Message failed to"));
++
++    // Message Action menu on Channel 0 now offers Resend Failed and resends "At the park"
++    graphics::NotificationRenderer::resetBanner();
++    graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::CHANNEL, 0, 0);
++    graphics::menuHandler::messageResponseMenu();
++    TEST_ASSERT_EQUAL_UINT8(4, graphics::NotificationRenderer::alertBannerOptions);
++    TEST_ASSERT_EQUAL_STRING("Resend Failed", graphics::NotificationRenderer::optionsArrayPtr[2]);
++
++    testRouter->resetCapture();
++    int resendVal = graphics::NotificationRenderer::optionsEnumPtr[2];
++    graphics::NotificationRenderer::alertBannerCallback(resendVal);
++    graphics::NotificationRenderer::resetBanner();
++    KidlockTestShim::callRunOnce(*testCanned);
++    TEST_ASSERT_EQUAL_INT(1, testRouter->sendCount);
++    TEST_ASSERT_EQUAL_UINT8(0, testRouter->lastCh);
++    TEST_ASSERT_EQUAL_STRING("At the park", testRouter->lastPayload);
++}
++
++// 32. Two consecutive Channel 0 sends track ACKs and NAKs independently by requestId
++void test_two_consecutive_ch0_sends_track_acks_and_naks_independently()
++{
++    TEST_ASSERT_TRUE(KidlockTestShim::callSendText(*testCanned, NODENUM_BROADCAST, 0, "Msg 1"));
++    const uint32_t pkt1 = testRouter->lastPacketId;
++    const uint32_t seq1 = messageStore.getMessages().back().seq;
++
++    TEST_ASSERT_TRUE(KidlockTestShim::callSendText(*testCanned, NODENUM_BROADCAST, 0, "Msg 2"));
++    const uint32_t pkt2 = testRouter->lastPacketId;
++    const uint32_t seq2 = messageStore.getMessages().back().seq;
++    TEST_ASSERT_NOT_EQUAL_UINT32(pkt1, pkt2);
++    TEST_ASSERT_NOT_EQUAL_UINT32(seq1, seq2);
++
++    KidlockTestShim::callRunOnce(*testCanned);
++    graphics::NotificationRenderer::resetBanner();
++
++    // NAK arrives for older Msg 1 -> ONLY Msg 1 becomes NACKED; Msg 2 stays NONE & waitingForAck stays true
++    meshtastic_MeshPacket nak1 = makeRoutingPacket(pkt1, nodeDB->getNodeNum(), meshtastic_Routing_Error_MAX_RETRANSMIT);
++    TEST_ASSERT_TRUE(KidlockTestShim::callWantPacket(*testCanned, &nak1));
++    KidlockTestShim::callHandleReceived(*testCanned, nak1);
++    TEST_ASSERT_EQUAL(AckStatus::NACKED, messageStore.findBySeq(seq1)->ackStatus);
++    TEST_ASSERT_EQUAL(AckStatus::NONE, messageStore.findBySeq(seq2)->ackStatus);
++    TEST_ASSERT_TRUE(KidlockTestShim::getWaitingForAck(*testCanned));
++
++    // Latest Ch 0 outgoing is Msg 2 (still NONE), so Resend Failed is hidden
++    graphics::NotificationRenderer::resetBanner();
++    graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::CHANNEL, 0, 0);
++    graphics::menuHandler::messageResponseMenu();
++    TEST_ASSERT_EQUAL_UINT8(3, graphics::NotificationRenderer::alertBannerOptions);
++
++    // ACK arrives for Msg 2 -> Msg 2 becomes ACKED, requestId cleared to 0, waitingForAck becomes false
++    graphics::NotificationRenderer::resetBanner();
++    meshtastic_MeshPacket ack2 = makeRoutingPacket(pkt2, 0x22222222, meshtastic_Routing_Error_NONE);
++    TEST_ASSERT_TRUE(KidlockTestShim::callWantPacket(*testCanned, &ack2));
++    KidlockTestShim::callHandleReceived(*testCanned, ack2);
++    TEST_ASSERT_EQUAL(AckStatus::ACKED, messageStore.findBySeq(seq2)->ackStatus);
++    TEST_ASSERT_EQUAL_UINT32(0, messageStore.findBySeq(seq2)->requestId);
++    TEST_ASSERT_FALSE(KidlockTestShim::getWaitingForAck(*testCanned));
++    // Msg 1 still keeps requestId so a late delivery ACK can retire it
++    TEST_ASSERT_TRUE(messageStore.hasTrackedAckInterest());
++    TEST_ASSERT_TRUE(KidlockTestShim::callWantPacket(*testCanned, &nak1));
++}
++
++// 33. Late delivery ACK retires failed row silently and cancels any queued deferred resend of that row
++void test_late_delivery_ack_retires_failed_row_and_cancels_pending_resend()
++{
++    // Part A: late delivery ACK retires NACKED row and hides Resend Failed
++    TEST_ASSERT_TRUE(KidlockTestShim::callSendText(*testCanned, NODENUM_BROADCAST, 0, "Check in"));
++    const uint32_t pkt1 = testRouter->lastPacketId;
++    const uint32_t seq1 = messageStore.getMessages().back().seq;
++    KidlockTestShim::callRunOnce(*testCanned);
++    graphics::NotificationRenderer::resetBanner();
++
++    meshtastic_MeshPacket nak1 = makeRoutingPacket(pkt1, nodeDB->getNodeNum(), meshtastic_Routing_Error_MAX_RETRANSMIT);
++    KidlockTestShim::callHandleReceived(*testCanned, nak1);
++    TEST_ASSERT_EQUAL(AckStatus::NACKED, messageStore.findBySeq(seq1)->ackStatus);
++
++    graphics::NotificationRenderer::resetBanner();
++    messageStore.saveToFlash();
++    TEST_ASSERT_FALSE(messageStore.hasUnsavedChanges());
++
++    // Late delivery ACK arrives: retires seq1 without popping a stale banner
++    meshtastic_MeshPacket lateAck1 = makeRoutingPacket(pkt1, 0x22222222, meshtastic_Routing_Error_NONE);
++    TEST_ASSERT_TRUE(KidlockTestShim::callWantPacket(*testCanned, &lateAck1));
++    KidlockTestShim::callHandleReceived(*testCanned, lateAck1);
++    TEST_ASSERT_EQUAL(AckStatus::ACKED, messageStore.findBySeq(seq1)->ackStatus);
++    TEST_ASSERT_EQUAL_UINT32(0, messageStore.findBySeq(seq1)->requestId);
++    TEST_ASSERT_TRUE(messageStore.hasUnsavedChanges());
++    TEST_ASSERT_FALSE(messageStore.hasTrackedAckInterest());
++    TEST_ASSERT_EQUAL_STRING("", graphics::NotificationRenderer::alertBannerMessage);
++
++    graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::CHANNEL, 0, 0);
++    graphics::menuHandler::messageResponseMenu();
++    TEST_ASSERT_EQUAL_UINT8(3, graphics::NotificationRenderer::alertBannerOptions);
++
++    // Part B: user clicks Resend Failed, then late ACK arrives BEFORE runOnce() ticks -> duplicate resend cancelled
++    graphics::NotificationRenderer::resetBanner();
++    TEST_ASSERT_TRUE(KidlockTestShim::callSendText(*testCanned, NODENUM_BROADCAST, 0, "Second try"));
++    const uint32_t pkt2 = testRouter->lastPacketId;
++    const uint32_t seq2 = messageStore.getMessages().back().seq;
++    KidlockTestShim::callRunOnce(*testCanned);
++    graphics::NotificationRenderer::resetBanner();
++
++    meshtastic_MeshPacket nak2 = makeRoutingPacket(pkt2, nodeDB->getNodeNum(), meshtastic_Routing_Error_MAX_RETRANSMIT);
++    KidlockTestShim::callHandleReceived(*testCanned, nak2);
++    graphics::NotificationRenderer::resetBanner();
++
++    graphics::menuHandler::messageResponseMenu();
++    TEST_ASSERT_EQUAL_UINT8(4, graphics::NotificationRenderer::alertBannerOptions);
++    int resendVal = graphics::NotificationRenderer::optionsEnumPtr[2];
++    graphics::NotificationRenderer::alertBannerCallback(resendVal);
++    graphics::NotificationRenderer::resetBanner();
++    TEST_ASSERT_TRUE(testCanned->isSendingOrDisabled());
++
++    // Late ACK arrives before runOnce() dispatches the queued resend
++    testRouter->resetCapture();
++    meshtastic_MeshPacket lateAck2 = makeRoutingPacket(pkt2, 0x22222222, meshtastic_Routing_Error_NONE);
++    KidlockTestShim::callHandleReceived(*testCanned, lateAck2);
++    TEST_ASSERT_EQUAL(AckStatus::ACKED, messageStore.findBySeq(seq2)->ackStatus);
++
++    int32_t interval = KidlockTestShim::callRunOnce(*testCanned);
++    TEST_ASSERT_EQUAL_INT32(INT32_MAX, interval);
++    TEST_ASSERT_EQUAL_INT(0, testRouter->sendCount);
++    TEST_ASSERT_FALSE(testCanned->isSendingOrDisabled());
++}
++
++// 34. Malformed Routing payloads and non-error_reason variants are ignored safely
++void test_malformed_routing_payload_and_non_error_variant_ignored()
++{
++    TEST_ASSERT_TRUE(KidlockTestShim::callSendText(*testCanned, NODENUM_BROADCAST, 0, "Verify routing"));
++    const uint32_t pktId = testRouter->lastPacketId;
++    const uint32_t seq = messageStore.getMessages().back().seq;
++    KidlockTestShim::callRunOnce(*testCanned);
++    graphics::NotificationRenderer::resetBanner();
++
++    // 1. Undecodable garbage bytes
++    meshtastic_MeshPacket garbage = meshtastic_MeshPacket_init_zero;
++    garbage.from = 0x22222222;
++    garbage.to = nodeDB->getNodeNum();
++    garbage.which_payload_variant = meshtastic_MeshPacket_decoded_tag;
++    garbage.decoded.portnum = meshtastic_PortNum_ROUTING_APP;
++    garbage.decoded.request_id = pktId;
++    garbage.decoded.payload.bytes[0] = 0xFF;
++    garbage.decoded.payload.bytes[1] = 0xFF;
++    garbage.decoded.payload.bytes[2] = 0xFF;
++    garbage.decoded.payload.size = 3;
++    KidlockTestShim::callHandleReceived(*testCanned, garbage);
++    TEST_ASSERT_EQUAL(AckStatus::NONE, messageStore.findBySeq(seq)->ackStatus);
++    TEST_ASSERT_TRUE(KidlockTestShim::getWaitingForAck(*testCanned));
++
++    // 2. Empty 0-byte payload (which_variant == 0, NOT error_reason)
++    meshtastic_MeshPacket emptyRouting = garbage;
++    emptyRouting.decoded.payload.size = 0;
++    KidlockTestShim::callHandleReceived(*testCanned, emptyRouting);
++    TEST_ASSERT_EQUAL(AckStatus::NONE, messageStore.findBySeq(seq)->ackStatus);
++
++    // 3. Valid route_request variant (not error_reason)
++    meshtastic_MeshPacket routeReq = garbage;
++    meshtastic_Routing rr = meshtastic_Routing_init_zero;
++    rr.which_variant = meshtastic_Routing_route_request_tag;
++    rr.route_request.route_count = 1;
++    rr.route_request.route[0] = 0x22222222;
++    pb_ostream_t stream = pb_ostream_from_buffer(routeReq.decoded.payload.bytes, sizeof(routeReq.decoded.payload.bytes));
++    TEST_ASSERT_TRUE(pb_encode(&stream, meshtastic_Routing_fields, &rr));
++    routeReq.decoded.payload.size = stream.bytes_written;
++    KidlockTestShim::callHandleReceived(*testCanned, routeReq);
++    TEST_ASSERT_EQUAL(AckStatus::NONE, messageStore.findBySeq(seq)->ackStatus);
++    TEST_ASSERT_TRUE(KidlockTestShim::getWaitingForAck(*testCanned));
++
++    // 4. Valid error_reason = NONE succeeds cleanly
++    meshtastic_MeshPacket validAck = makeRoutingPacket(pktId, 0x22222222, meshtastic_Routing_Error_NONE);
++    KidlockTestShim::callHandleReceived(*testCanned, validAck);
++    TEST_ASSERT_EQUAL(AckStatus::ACKED, messageStore.findBySeq(seq)->ackStatus);
++    TEST_ASSERT_FALSE(KidlockTestShim::getWaitingForAck(*testCanned));
++}
++
++// 35. Router rejection preserves failed row, leaves ACK context intact, and shows "Send failed"
++void test_router_rejection_preserves_failed_row_and_shows_send_failed()
++{
++    TEST_ASSERT_TRUE(KidlockTestShim::callSendText(*testCanned, NODENUM_BROADCAST, 0, "Need resend"));
++    const uint32_t pkt1 = testRouter->lastPacketId;
++    const uint32_t seq1 = messageStore.getMessages().back().seq;
++    KidlockTestShim::callRunOnce(*testCanned);
++    graphics::NotificationRenderer::resetBanner();
++
++    meshtastic_MeshPacket nak = makeRoutingPacket(pkt1, nodeDB->getNodeNum(), meshtastic_Routing_Error_MAX_RETRANSMIT);
++    KidlockTestShim::callHandleReceived(*testCanned, nak);
++    TEST_ASSERT_EQUAL(AckStatus::NACKED, messageStore.findBySeq(seq1)->ackStatus);
++    graphics::NotificationRenderer::resetBanner();
++
++    // Radio rejects next send (e.g. TX disabled or duty-cycle limit)
++    testRouter->resetCapture();
++    testRouter->nextSendError = ERRNO_DISABLED;
++    TEST_ASSERT_FALSE(KidlockTestShim::callSendText(*testCanned, NODENUM_BROADCAST, 0, "Should reject"));
++    TEST_ASSERT_EQUAL_INT(0, testRouter->sendCount);
++    TEST_ASSERT_EQUAL_size_t(1, messageStore.getMessages().size());
++    TEST_ASSERT_EQUAL(AckStatus::NACKED, messageStore.findBySeq(seq1)->ackStatus);
++    TEST_ASSERT_EQUAL_STRING("Send failed", graphics::NotificationRenderer::alertBannerMessage);
++
++    // Resend Failed via menu while radio rejects -> keeps original row NACKED & retryable
++    graphics::NotificationRenderer::resetBanner();
++    graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::CHANNEL, 0, 0);
++    graphics::menuHandler::messageResponseMenu();
++    TEST_ASSERT_EQUAL_UINT8(4, graphics::NotificationRenderer::alertBannerOptions);
++    int resendVal = graphics::NotificationRenderer::optionsEnumPtr[2];
++    graphics::NotificationRenderer::alertBannerCallback(resendVal);
++    graphics::NotificationRenderer::resetBanner();
++
++    testRouter->nextSendError = ERRNO_UNKNOWN;
++    int32_t rc = KidlockTestShim::callRunOnce(*testCanned);
++    TEST_ASSERT_EQUAL_INT32(INT32_MAX, rc);
++    TEST_ASSERT_EQUAL_INT(0, testRouter->sendCount);
++    TEST_ASSERT_EQUAL_size_t(1, messageStore.getMessages().size());
++    TEST_ASSERT_EQUAL(CANNED_MESSAGE_RUN_STATE_INACTIVE, KidlockTestShim::getRunState(*testCanned));
++    TEST_ASSERT_EQUAL_STRING("Send failed", graphics::NotificationRenderer::alertBannerMessage);
++
++    // Once radio recovers, Resend Failed is STILL offered and succeeds
++    graphics::NotificationRenderer::resetBanner();
++    graphics::menuHandler::messageResponseMenu();
++    TEST_ASSERT_EQUAL_UINT8(4, graphics::NotificationRenderer::alertBannerOptions);
++    resendVal = graphics::NotificationRenderer::optionsEnumPtr[2];
++    graphics::NotificationRenderer::alertBannerCallback(resendVal);
++    graphics::NotificationRenderer::resetBanner();
++    KidlockTestShim::callRunOnce(*testCanned);
++    TEST_ASSERT_EQUAL_INT(1, testRouter->sendCount);
++    TEST_ASSERT_EQUAL_STRING("Need resend", testRouter->lastPayload);
++}
++
++// 36. Draft preservation across OSK send failure, HW keyboard failure, preset failure, and resend completion
++void test_draft_preservation_across_osk_hw_keyboard_and_resend()
++{
++    strncpy(cannedMessageModuleConfig.messages, "Hi|Ok", sizeof(cannedMessageModuleConfig.messages) - 1);
++    KidlockTestShim::splitMessages(*testCanned);
++
++    // Part A: OSK delayed send failure preserves freetext/cursor and keeps "Send failed" visible
++    testCanned->LaunchWithDestination(NODENUM_BROADCAST, 0);
++    InputEvent selEv = {};
++    selEv.inputEvent = INPUT_BROKER_SELECT;
++    TEST_ASSERT_EQUAL_INT(1, KidlockTestShim::callHandleInput(*testCanned, &selEv));
++    TEST_ASSERT_NOT_NULL(graphics::NotificationRenderer::textInputCallback);
++    TEST_ASSERT_NOT_NULL(graphics::NotificationRenderer::virtualKeyboard);
++
++    graphics::NotificationRenderer::textInputCallback("Unsent OSK draft");
++    TEST_ASSERT_EQUAL_UINT(16, KidlockTestShim::getCursor(*testCanned));
++    testRouter->resetCapture();
++    testRouter->nextSendError = ERRNO_DISABLED;
++
++    int32_t rc = KidlockTestShim::callRunOnce(*testCanned);
++    TEST_ASSERT_EQUAL_INT32(INT32_MAX, rc);
++    TEST_ASSERT_EQUAL_INT(0, testRouter->sendCount);
++    TEST_ASSERT_EQUAL(CANNED_MESSAGE_RUN_STATE_INACTIVE, KidlockTestShim::getRunState(*testCanned));
++    TEST_ASSERT_EQUAL_STRING("Unsent OSK draft", KidlockTestShim::getFreetext(*testCanned).c_str());
++    TEST_ASSERT_EQUAL_UINT(16, KidlockTestShim::getCursor(*testCanned));
++    TEST_ASSERT_EQUAL_STRING("Send failed", graphics::NotificationRenderer::alertBannerMessage);
++    TEST_ASSERT_NULL(graphics::NotificationRenderer::virtualKeyboard);
++
++    // Bumping DOWN then UP in the canned list must NOT wipe the retained draft before re-opening OSK
++    graphics::NotificationRenderer::resetBanner();
++    testCanned->LaunchWithDestination(NODENUM_BROADCAST, 0);
++    InputEvent downEv = {};
++    downEv.inputEvent = INPUT_BROKER_DOWN;
++    InputEvent upEv = {};
++    upEv.inputEvent = INPUT_BROKER_UP;
++    TEST_ASSERT_EQUAL_INT(1, KidlockTestShim::callHandleInput(*testCanned, &downEv));
++    TEST_ASSERT_EQUAL_INT(1, KidlockTestShim::callHandleInput(*testCanned, &upEv));
++    TEST_ASSERT_EQUAL_INT(0, KidlockTestShim::getCurrentIndex(*testCanned));
++    TEST_ASSERT_EQUAL_STRING("Unsent OSK draft", KidlockTestShim::getFreetext(*testCanned).c_str());
++    TEST_ASSERT_EQUAL_UINT(16, KidlockTestShim::getCursor(*testCanned));
++
++    // Re-opening OSK prefills the retained draft
++    TEST_ASSERT_EQUAL_INT(1, KidlockTestShim::callHandleInput(*testCanned, &selEv));
++    TEST_ASSERT_NOT_NULL(graphics::NotificationRenderer::virtualKeyboard);
++    TEST_ASSERT_EQUAL_STRING("Unsent OSK draft", graphics::NotificationRenderer::virtualKeyboard->getInputText().c_str());
++    graphics::OnScreenKeyboardModule::instance().stop(false);
++    graphics::NotificationRenderer::resetBanner();
++
++    // Part B: HW keyboard (T-Deck) ACTION_SELECT failure stays in FREETEXT and clears payload (not 9/TAB)
++    KidlockTestShim::setFreetext(*testCanned, "T-Deck draft");
++    KidlockTestShim::forceActionSelectState(*testCanned, -1, CANNED_MESSAGE_RUN_STATE_FREETEXT);
++    testRouter->nextSendError = ERRNO_DISABLED;
++    rc = KidlockTestShim::callRunOnce(*testCanned);
++    TEST_ASSERT_EQUAL_INT32(INT32_MAX, rc);
++    TEST_ASSERT_EQUAL(CANNED_MESSAGE_RUN_STATE_FREETEXT, KidlockTestShim::getRunState(*testCanned));
++    TEST_ASSERT_EQUAL_CHAR(0, KidlockTestShim::getPayload(*testCanned));
++    TEST_ASSERT_EQUAL_STRING("T-Deck draft", KidlockTestShim::getFreetext(*testCanned).c_str());
++    TEST_ASSERT_EQUAL_STRING("Send failed", graphics::NotificationRenderer::alertBannerMessage);
++
++    // Part C: Historical Resend Failed completion does NOT wipe retained draft
++    graphics::NotificationRenderer::resetBanner();
++    KidlockTestShim::setRunState(*testCanned, CANNED_MESSAGE_RUN_STATE_INACTIVE);
++    StoredMessage failed;
++    failed.sender = nodeDB->getNodeNum();
++    failed.channelIndex = 0;
++    failed.dest = NODENUM_BROADCAST;
++    failed.type = MessageType::BROADCAST;
++    failed.ackStatus = AckStatus::NACKED;
++    const char *oldTxt = "Older failed msg";
++    failed.textOffset = MessageStore::storeText(oldTxt, strlen(oldTxt));
++    failed.textLength = strlen(oldTxt);
++    messageStore.addLiveMessage(failed);
++
++    testRouter->resetCapture();
++    testCanned->resendTextToPrimary(oldTxt, messageStore.getMessages().back().seq);
++    TEST_ASSERT_EQUAL_INT32(2000, KidlockTestShim::callRunOnce(*testCanned));
++    TEST_ASSERT_EQUAL_INT(1, testRouter->sendCount);
++    TEST_ASSERT_TRUE(KidlockTestShim::isResendCompletionPending(*testCanned));
++    // 2s completion tick returns to INACTIVE while keeping "T-Deck draft" intact
++    TEST_ASSERT_EQUAL_INT32(INT32_MAX, KidlockTestShim::callRunOnce(*testCanned));
++    TEST_ASSERT_EQUAL(CANNED_MESSAGE_RUN_STATE_INACTIVE, KidlockTestShim::getRunState(*testCanned));
++    TEST_ASSERT_FALSE(KidlockTestShim::isResendCompletionPending(*testCanned));
++    TEST_ASSERT_EQUAL_STRING("T-Deck draft", KidlockTestShim::getFreetext(*testCanned).c_str());
++
++    // Part D: Navigating DOWN to a preset and failing send leaves retained draft intact and shows "Send failed"
++    graphics::NotificationRenderer::resetBanner();
++    testCanned->LaunchWithDestination(NODENUM_BROADCAST, 0);
++    TEST_ASSERT_EQUAL_INT(1, KidlockTestShim::callHandleInput(*testCanned, &downEv));
++    TEST_ASSERT_EQUAL_INT(1, KidlockTestShim::getCurrentIndex(*testCanned));
++    TEST_ASSERT_EQUAL_INT(1, KidlockTestShim::callHandleInput(*testCanned, &selEv));
++    testRouter->nextSendError = ERRNO_DISABLED;
++    rc = KidlockTestShim::callRunOnce(*testCanned);
++    TEST_ASSERT_EQUAL_INT32(INT32_MAX, rc);
++    TEST_ASSERT_EQUAL(CANNED_MESSAGE_RUN_STATE_INACTIVE, KidlockTestShim::getRunState(*testCanned));
++    TEST_ASSERT_EQUAL_STRING("T-Deck draft", KidlockTestShim::getFreetext(*testCanned).c_str());
++    TEST_ASSERT_EQUAL_STRING("Send failed", graphics::NotificationRenderer::alertBannerMessage);
++}
++
++// 37. Transient ACK/NACK/Sending banners never clobber open menus, pickers, OSK, or pauseBanner,
++//     but DO replace plain non-interactive banners like "Sending..."
++void test_transient_banners_do_not_clobber_menus_pickers_keyboard_or_pause_banner()
++{
++    // 1. Open interactive menu (alertBannerOptions > 0) must not be clobbered by ACK
++    TEST_ASSERT_TRUE(KidlockTestShim::callSendText(*testCanned, NODENUM_BROADCAST, 0, "Banner test 1"));
++    const uint32_t pkt1 = testRouter->lastPacketId;
++    const uint32_t seq1 = messageStore.getMessages().back().seq;
++    KidlockTestShim::callRunOnce(*testCanned);
++
++    graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::CHANNEL, 0, 0);
++    graphics::menuHandler::messageResponseMenu();
++    TEST_ASSERT_TRUE(graphics::NotificationRenderer::alertBannerOptions > 0);
++    TEST_ASSERT_EQUAL_STRING("Message Action", graphics::NotificationRenderer::alertBannerMessage);
++
++    meshtastic_MeshPacket ack1 = makeRoutingPacket(pkt1, 0x22222222, meshtastic_Routing_Error_NONE);
++    KidlockTestShim::callHandleReceived(*testCanned, ack1);
++    TEST_ASSERT_EQUAL(AckStatus::ACKED, messageStore.findBySeq(seq1)->ackStatus);
++    TEST_ASSERT_EQUAL_STRING("Message Action", graphics::NotificationRenderer::alertBannerMessage);
++    TEST_ASSERT_TRUE(graphics::NotificationRenderer::alertBannerOptions > 0);
++
++    // 2. Active text_input (virtual keyboard) must not be clobbered
++    graphics::NotificationRenderer::resetBanner();
++    TEST_ASSERT_TRUE(KidlockTestShim::callSendText(*testCanned, NODENUM_BROADCAST, 0, "Banner test 2"));
++    const uint32_t pkt2 = testRouter->lastPacketId;
++    const uint32_t seq2 = messageStore.getMessages().back().seq;
++    KidlockTestShim::callRunOnce(*testCanned);
++    graphics::NotificationRenderer::resetBanner();
++
++    graphics::NotificationRenderer::current_notification_type = graphics::notificationTypeEnum::text_input;
++    strncpy(graphics::NotificationRenderer::alertBannerMessage, "To: #Family",
++            sizeof(graphics::NotificationRenderer::alertBannerMessage) - 1);
++    meshtastic_MeshPacket nak2 = makeRoutingPacket(pkt2, nodeDB->getNodeNum(), meshtastic_Routing_Error_MAX_RETRANSMIT);
++    KidlockTestShim::callHandleReceived(*testCanned, nak2);
++    TEST_ASSERT_EQUAL(AckStatus::NACKED, messageStore.findBySeq(seq2)->ackStatus);
++    TEST_ASSERT_EQUAL(graphics::notificationTypeEnum::text_input, graphics::NotificationRenderer::current_notification_type);
++    TEST_ASSERT_EQUAL_STRING("To: #Family", graphics::NotificationRenderer::alertBannerMessage);
++
++    // 3. Active node_picker and number_picker must not be clobbered
++    graphics::NotificationRenderer::resetBanner();
++    TEST_ASSERT_TRUE(KidlockTestShim::callSendText(*testCanned, NODENUM_BROADCAST, 0, "Banner test 3"));
++    const uint32_t pkt3 = testRouter->lastPacketId;
++    const uint32_t seq3 = messageStore.getMessages().back().seq;
++    KidlockTestShim::callRunOnce(*testCanned);
++    testScreen->showNumberPicker("Enter PIN", 30000, 4, [](uint32_t) {});
++    meshtastic_MeshPacket ack3 = makeRoutingPacket(pkt3, 0x22222222, meshtastic_Routing_Error_NONE);
++    KidlockTestShim::callHandleReceived(*testCanned, ack3);
++    TEST_ASSERT_EQUAL(AckStatus::ACKED, messageStore.findBySeq(seq3)->ackStatus);
++    TEST_ASSERT_EQUAL(graphics::notificationTypeEnum::number_picker, graphics::NotificationRenderer::current_notification_type);
++    TEST_ASSERT_EQUAL_STRING("Enter PIN", graphics::NotificationRenderer::alertBannerMessage);
++
++    graphics::NotificationRenderer::resetBanner();
++    TEST_ASSERT_TRUE(KidlockTestShim::callSendText(*testCanned, NODENUM_BROADCAST, 0, "Banner test 3b"));
++    const uint32_t pkt3b = testRouter->lastPacketId;
++    const uint32_t seq3b = messageStore.getMessages().back().seq;
++    KidlockTestShim::callRunOnce(*testCanned);
++    testScreen->showNodePicker("Pick Node", 30000, [](uint32_t) {});
++    meshtastic_MeshPacket ack3b = makeRoutingPacket(pkt3b, 0x22222222, meshtastic_Routing_Error_NONE);
++    KidlockTestShim::callHandleReceived(*testCanned, ack3b);
++    TEST_ASSERT_EQUAL(AckStatus::ACKED, messageStore.findBySeq(seq3b)->ackStatus);
++    TEST_ASSERT_EQUAL(graphics::notificationTypeEnum::node_picker, graphics::NotificationRenderer::current_notification_type);
++    TEST_ASSERT_EQUAL_STRING("Pick Node", graphics::NotificationRenderer::alertBannerMessage);
++
++    // 4. Active pauseBanner (e.g. BLE pairing PIN / startAlert) must not be clobbered
++    graphics::NotificationRenderer::resetBanner();
++    TEST_ASSERT_TRUE(KidlockTestShim::callSendText(*testCanned, NODENUM_BROADCAST, 0, "Banner test 4"));
++    const uint32_t pkt4 = testRouter->lastPacketId;
++    const uint32_t seq4 = messageStore.getMessages().back().seq;
++    KidlockTestShim::callRunOnce(*testCanned);
++    graphics::NotificationRenderer::resetBanner();
++    graphics::NotificationRenderer::pauseBanner = true;
++    strncpy(graphics::NotificationRenderer::alertBannerMessage, "Bluetooth PIN 123456",
++            sizeof(graphics::NotificationRenderer::alertBannerMessage) - 1);
++    meshtastic_MeshPacket ack4 = makeRoutingPacket(pkt4, 0x22222222, meshtastic_Routing_Error_NONE);
++    KidlockTestShim::callHandleReceived(*testCanned, ack4);
++    TEST_ASSERT_EQUAL(AckStatus::ACKED, messageStore.findBySeq(seq4)->ackStatus);
++    TEST_ASSERT_TRUE(graphics::NotificationRenderer::pauseBanner);
++    TEST_ASSERT_EQUAL_STRING("Bluetooth PIN 123456", graphics::NotificationRenderer::alertBannerMessage);
++
++    // 5. Plain transient "Sending..." banner (alertBannerOptions == 0) IS replaced by immediate ACK!
++    graphics::NotificationRenderer::resetBanner();
++    TEST_ASSERT_TRUE(KidlockTestShim::callSendText(*testCanned, NODENUM_BROADCAST, 0, "Banner test 5"));
++    const uint32_t pkt5 = testRouter->lastPacketId;
++    TEST_ASSERT_EQUAL_STRING("Sending...", graphics::NotificationRenderer::alertBannerMessage);
++    TEST_ASSERT_EQUAL_UINT8(0, graphics::NotificationRenderer::alertBannerOptions);
++    meshtastic_MeshPacket ack5 = makeRoutingPacket(pkt5, 0x22222222, meshtastic_Routing_Error_NONE);
++    KidlockTestShim::callHandleReceived(*testCanned, ack5);
++    TEST_ASSERT_NOT_NULL(strstr(graphics::NotificationRenderer::alertBannerMessage, "Message sent to"));
++}
++
++// 38. RFC 3629 UTF-8 suffix trimming on resend preserves valid codepoints and strips broken/invalid tails
++void test_utf8_rfc3629_suffix_trimming_on_resend()
++{
++    auto runResendAndGetPayload = [](const char *input) -> std::string {
++        testRouter->resetCapture();
++        KidlockTestShim::resetCannedState(*testCanned);
++        graphics::NotificationRenderer::resetBanner();
++        testCanned->resendTextToPrimary(input, 0);
++        KidlockTestShim::callRunOnce(*testCanned);
++        if (testRouter->sendCount == 0)
++            return "";
++        KidlockTestShim::callRunOnce(*testCanned);
++        return std::string(testRouter->lastPayload, testRouter->lastPayloadSize);
++    };
++
++    // Valid 2/3/4-byte UTF-8 preserved completely
++    TEST_ASSERT_EQUAL_STRING("Caf\xC3\xA9 \xE2\x82\xAC \xF0\x9F\x98\x80",
++                             runResendAndGetPayload("Caf\xC3\xA9 \xE2\x82\xAC \xF0\x9F\x98\x80").c_str());
++
++    // Truncated 4-byte emoji at MAX_MESSAGE_SIZE - 1 (218 'a' + 1 byte of 4-byte emoji -> 218 'a')
++    std::string clipped(218, 'a');
++    clipped += "\xF0\x9F\x98\x80";
++    std::string trimmedClipped = runResendAndGetPayload(clipped.c_str());
++    TEST_ASSERT_EQUAL_size_t(218, trimmedClipped.size());
++
++    // Incomplete trailing 3-byte lead + 1 cont -> stripped
++    TEST_ASSERT_EQUAL_STRING("Hi", runResendAndGetPayload("Hi\xE2\x82").c_str());
++
++    // Overlong 3-byte (E0 80 AF), UTF-16 surrogate (ED A0 80), >U+10FFFF (F4 90 80 80), overlong 4-byte (F0 80 80 AF)
++    TEST_ASSERT_EQUAL_STRING("Ok", runResendAndGetPayload("Ok\xE0\x80\xAF").c_str());
++    TEST_ASSERT_EQUAL_STRING("Ok", runResendAndGetPayload("Ok\xED\xA0\x80").c_str());
++    TEST_ASSERT_EQUAL_STRING("Ok", runResendAndGetPayload("Ok\xF4\x90\x80\x80").c_str());
++    TEST_ASSERT_EQUAL_STRING("Ok", runResendAndGetPayload("Ok\xF0\x80\x80\xAF").c_str());
++
++    // Extra stray continuation bytes after valid ASCII trimmed cleanly
++    TEST_ASSERT_EQUAL_STRING("Hi", runResendAndGetPayload("Hi\x80\x80").c_str());
++
++    // Pure orphan continuation bytes become empty -> no-op (0 packets sent)
++    TEST_ASSERT_EQUAL_STRING("", runResendAndGetPayload("\x80\xBF").c_str());
++    TEST_ASSERT_EQUAL_INT(0, testRouter->sendCount);
++}
++
++// 39. MessageStore exact-fit pool wrap (> not >=) and mixed-length wrap overlap invalidation
++void test_message_store_pool_exact_fit_and_wrap_invalidation()
++{
++    messageStore.clearAllMessages();
++
++    // Part A: MAX_MESSAGES_SAVED max-length (219-byte + NUL = 220-byte) messages fit without clobbering entry 0
++    for (int i = 0; i < MAX_MESSAGES_SAVED; ++i) {
++        std::string body(MAX_MESSAGE_SIZE - 1, static_cast<char>('A' + (i % 26)));
++        StoredMessage sm;
++        sm.sender = nodeDB->getNodeNum();
++        sm.channelIndex = 0;
++        sm.dest = NODENUM_BROADCAST;
++        sm.type = MessageType::BROADCAST;
++        sm.ackStatus = AckStatus::ACKED;
++        sm.textOffset = MessageStore::storeText(body.c_str(), body.size());
++        sm.textLength = body.size();
++        messageStore.addLiveMessage(sm);
++    }
++    TEST_ASSERT_EQUAL_size_t(MAX_MESSAGES_SAVED, messageStore.getMessages().size());
++    std::string expectedFirst(MAX_MESSAGE_SIZE - 1, 'A');
++    TEST_ASSERT_EQUAL_STRING(expectedFirst.c_str(), MessageStore::getText(messageStore.getMessages().front()));
++
++    // Part B: Mixed-length wrap invalidates overlapping live record instead of exposing #LongFast replacement text
++    messageStore.clearAllMessages();
++    StoredMessage failedCh0;
++    failedCh0.sender = nodeDB->getNodeNum();
++    failedCh0.channelIndex = 0;
++    failedCh0.dest = NODENUM_BROADCAST;
++    failedCh0.type = MessageType::BROADCAST;
++    failedCh0.ackStatus = AckStatus::NACKED;
++    const char *origText = "Failed Family msg";
++    failedCh0.textOffset = MessageStore::storeText(origText, strlen(origText));
++    failedCh0.textLength = strlen(origText);
++    messageStore.addLiveMessage(failedCh0);
++    const uint32_t failedSeq = messageStore.getMessages().back().seq;
++
++    // Push enough raw pool writes to wrap past offset 0 without evicting failedCh0 from liveMessages
++    std::string filler(MAX_MESSAGE_SIZE - 1, 'Z');
++    for (int i = 0; i < MAX_MESSAGES_SAVED + 1; ++i) {
++        MessageStore::storeText(filler.c_str(), filler.size());
++    }
++    // failedCh0 is still in liveMessages, but its overlapped pool range was invalidated to ""
++    const StoredMessage *invalidated = messageStore.findBySeq(failedSeq);
++    TEST_ASSERT_NOT_NULL(invalidated);
++    TEST_ASSERT_EQUAL_STRING("", MessageStore::getText(*invalidated));
++    TEST_ASSERT_EQUAL_UINT16(0, invalidated->textLength);
++
++    // Resend Failed must NOT appear for invalidated (empty) failed message
++    graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::CHANNEL, 0, 0);
++    graphics::menuHandler::messageResponseMenu();
++    TEST_ASSERT_EQUAL_UINT8(3, graphics::NotificationRenderer::alertBannerOptions);
++
++    // Part C: storeText(nullptr, 10) safely stores empty string
++    uint16_t nullOff = MessageStore::storeText(nullptr, 10);
++    StoredMessage nullSm;
++    nullSm.textOffset = nullOff;
++    nullSm.textLength = 0;
++    TEST_ASSERT_EQUAL_STRING("", MessageStore::getText(nullSm));
++}
++
++// 40. Stale menu click after thread view change or candidate seq change is blocked; narrow screen uses "Resend"
++void test_stale_menu_click_view_switch_and_candidate_change_blocked()
++{
++    messageStore.clearAllMessages();
++    testRouter->resetCapture();
++
++    StoredMessage fail1;
++    fail1.sender = nodeDB->getNodeNum();
++    fail1.channelIndex = 0;
++    fail1.dest = NODENUM_BROADCAST;
++    fail1.type = MessageType::BROADCAST;
++    fail1.ackStatus = AckStatus::NACKED;
++    const char *txt1 = "First failed";
++    fail1.textOffset = MessageStore::storeText(txt1, strlen(txt1));
++    fail1.textLength = strlen(txt1);
++    messageStore.addLiveMessage(fail1);
++
++    // Case A: menu opened on CHANNEL 0, then view switches to DIRECT before callback fires -> cancelled
++    graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::CHANNEL, 0, 0);
++    graphics::menuHandler::messageResponseMenu();
++    TEST_ASSERT_EQUAL_UINT8(4, graphics::NotificationRenderer::alertBannerOptions);
++    int resendVal = graphics::NotificationRenderer::optionsEnumPtr[2];
++
++    graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::DIRECT, -1, 0x22222222);
++    graphics::NotificationRenderer::alertBannerCallback(resendVal);
++    graphics::NotificationRenderer::resetBanner();
++    TEST_ASSERT_FALSE(testCanned->isSendingOrDisabled());
++    KidlockTestShim::callRunOnce(*testCanned);
++    TEST_ASSERT_EQUAL_INT(0, testRouter->sendCount);
++
++    // Case B: menu opened on CHANNEL 0 for fail1, then newer fail2 arrives before callback fires -> cancelled
++    graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::CHANNEL, 0, 0);
++    graphics::menuHandler::messageResponseMenu();
++    TEST_ASSERT_EQUAL_UINT8(4, graphics::NotificationRenderer::alertBannerOptions);
++    resendVal = graphics::NotificationRenderer::optionsEnumPtr[2];
++
++    StoredMessage fail2 = fail1;
++    const char *txt2 = "Second failed";
++    fail2.textOffset = MessageStore::storeText(txt2, strlen(txt2));
++    fail2.textLength = strlen(txt2);
++    messageStore.addLiveMessage(fail2);
++
++    graphics::NotificationRenderer::alertBannerCallback(resendVal);
++    graphics::NotificationRenderer::resetBanner();
++    TEST_ASSERT_FALSE(testCanned->isSendingOrDisabled());
++    KidlockTestShim::callRunOnce(*testCanned);
++    TEST_ASSERT_EQUAL_INT(0, testRouter->sendCount);
++
++    // Case C: Narrow (< 96 px) OLED display uses short "Resend" label
++    MockOLEDDisplay narrowDisp(64, 48);
++    KidlockTestShim::attachMockDisplay(*testScreen, &narrowDisp, mockUi);
++    graphics::menuHandler::messageResponseMenu();
++    TEST_ASSERT_EQUAL_UINT8(4, graphics::NotificationRenderer::alertBannerOptions);
++    TEST_ASSERT_EQUAL_STRING("Resend", graphics::NotificationRenderer::optionsArrayPtr[2]);
++    graphics::NotificationRenderer::resetBanner();
++    KidlockTestShim::attachMockDisplay(*testScreen, mockDisp, mockUi);
++}
++
++// 41. While pendingResend is queued, input is blocked and interceptingKeyboardInput() returns true
++void test_pending_resend_blocks_input_and_intercepts_keyboard()
++{
++    KidlockTestShim::setFreetext(*testCanned, "Untouched");
++    testCanned->resendTextToPrimary("Queued body", 0);
++
++    TEST_ASSERT_TRUE(testCanned->isSendingOrDisabled());
++    TEST_ASSERT_TRUE(KidlockTestShim::callInterceptingKeyboard(*testCanned));
++
++    InputEvent keyEv = {};
++    keyEv.inputEvent = INPUT_BROKER_ANYKEY;
++    keyEv.kbchar = 'x';
++    TEST_ASSERT_EQUAL_INT(1, KidlockTestShim::callHandleInput(*testCanned, &keyEv));
++    TEST_ASSERT_EQUAL_STRING("Untouched", KidlockTestShim::getFreetext(*testCanned).c_str());
++
++    // Dispatch and finish cleanly
++    KidlockTestShim::callRunOnce(*testCanned);
++    KidlockTestShim::callRunOnce(*testCanned);
++    TEST_ASSERT_FALSE(KidlockTestShim::callInterceptingKeyboard(*testCanned));
++    TEST_ASSERT_EQUAL_STRING("Untouched", KidlockTestShim::getFreetext(*testCanned).c_str());
++}
++
++// 42. MessageStore loadFromFlash() assigns fresh non-zero seqs and updateAckStatusBySeq() marks dirty only on real change
++void test_message_store_flash_reload_assigns_fresh_seq_and_tracks_dirty()
++{
++    messageStore.clearAllMessages();
++    StoredMessage sm;
++    sm.sender = nodeDB->getNodeNum();
++    sm.channelIndex = 0;
++    sm.dest = NODENUM_BROADCAST;
++    sm.type = MessageType::BROADCAST;
++    sm.ackStatus = AckStatus::NACKED;
++    sm.requestId = 0x12345678;
++    const char *txt = "Persisted failed msg";
++    sm.textOffset = MessageStore::storeText(txt, strlen(txt));
++    sm.textLength = strlen(txt);
++    messageStore.addLiveMessage(sm);
++
++    messageStore.saveToFlash();
++    TEST_ASSERT_FALSE(messageStore.hasUnsavedChanges());
++
++    messageStore.loadFromFlash();
++    TEST_ASSERT_EQUAL_size_t(1, messageStore.getMessages().size());
++    const uint32_t reloadedSeq = messageStore.getMessages().front().seq;
++    TEST_ASSERT_NOT_EQUAL_UINT32(0, reloadedSeq);
++    TEST_ASSERT_EQUAL_UINT32(0, messageStore.getMessages().front().requestId);
++    TEST_ASSERT_NOT_NULL(messageStore.findBySeq(reloadedSeq));
++    TEST_ASSERT_EQUAL_STRING(txt, MessageStore::getText(messageStore.getMessages().front()));
++    TEST_ASSERT_FALSE(messageStore.hasUnsavedChanges());
++
++    // Idempotent update to same status (NACKED -> NACKED) must NOT mark dirty
++    TEST_ASSERT_TRUE(messageStore.updateAckStatusBySeq(reloadedSeq, AckStatus::NACKED));
++    TEST_ASSERT_FALSE(messageStore.hasUnsavedChanges());
++
++    // Real status change (NACKED -> ACKED) DOES mark dirty
++    TEST_ASSERT_TRUE(messageStore.updateAckStatusBySeq(reloadedSeq, AckStatus::ACKED));
++    TEST_ASSERT_TRUE(messageStore.hasUnsavedChanges());
++    TEST_ASSERT_EQUAL(AckStatus::ACKED, messageStore.findBySeq(reloadedSeq)->ackStatus);
++}
++
++// 43. sendText clamps oversized payloads and appends send_bell without OOB write at max payload boundary
++void test_send_text_payload_clamping_and_send_bell_no_oob()
++{
++    moduleConfig.canned_message.send_bell = true;
++
++    // 232-byte payload + 1 bell byte == exact meshtastic_Constants_DATA_PAYLOAD_LEN (233)
++    std::string edgeMsg(meshtastic_Constants_DATA_PAYLOAD_LEN - 1, 'B');
++    testRouter->resetCapture();
++    TEST_ASSERT_TRUE(KidlockTestShim::callSendText(*testCanned, NODENUM_BROADCAST, 0, edgeMsg.c_str()));
++    TEST_ASSERT_EQUAL_size_t(meshtastic_Constants_DATA_PAYLOAD_LEN, testRouter->lastPayloadSize);
++    TEST_ASSERT_EQUAL_UINT8(7, static_cast<uint8_t>(testRouter->lastPayload[meshtastic_Constants_DATA_PAYLOAD_LEN - 1]));
++
++    // Oversized 260-byte payload clamped cleanly to 233 without overflowing or appending bell beyond buffer
++    std::string overMsg(260, 'C');
++    testRouter->resetCapture();
++    TEST_ASSERT_TRUE(KidlockTestShim::callSendText(*testCanned, NODENUM_BROADCAST, 0, overMsg.c_str()));
++    TEST_ASSERT_EQUAL_size_t(meshtastic_Constants_DATA_PAYLOAD_LEN, testRouter->lastPayloadSize);
++    TEST_ASSERT_EQUAL_CHAR('C', testRouter->lastPayload[meshtastic_Constants_DATA_PAYLOAD_LEN - 1]);
++}
++
 +// === Real 128x128 OLED Framebuffer Screenshot Capture ===
 +
 +static void saveFrameWithBanner(const char *dir, const char *filename,
@@ -2036,7 +3684,7 @@ index 0000000..fa80d8f
 +    KidlockTestShim::injectInput(*testScreen, &selEv);
 +    saveFrameWithBanner(dir, "04_home_action_menu.pbm", graphics::UIRenderer::drawDeviceFocused);
 +
-+    // 5. Message Action menu (trimmed: Back, Reply, View Chats — no Mute Channel / Delete)
++    // 5. Message Action menu (trimmed: Back, Reply, View Chats - no Mute Channel / Delete)
 +    graphics::NotificationRenderer::resetBanner();
 +    graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::CHANNEL, 0, 0);
 +    KidlockTestShim::setCurrentFrame(*testScreen, 1);
@@ -2100,6 +3748,19 @@ index 0000000..fa80d8f
 +    RUN_TEST(test_resend_failed_ignores_dm_secondary_and_direct_view);
 +    RUN_TEST(test_resend_failed_stale_shadow_and_boundary_guards);
 +    RUN_TEST(test_firmware_version_has_kidlock_tag_and_fits_protobuf_and_ios_parser);
++    RUN_TEST(test_intervening_longfast_message_before_nak_preserves_x_and_resend);
++    RUN_TEST(test_two_consecutive_ch0_sends_track_acks_and_naks_independently);
++    RUN_TEST(test_late_delivery_ack_retires_failed_row_and_cancels_pending_resend);
++    RUN_TEST(test_malformed_routing_payload_and_non_error_variant_ignored);
++    RUN_TEST(test_router_rejection_preserves_failed_row_and_shows_send_failed);
++    RUN_TEST(test_draft_preservation_across_osk_hw_keyboard_and_resend);
++    RUN_TEST(test_transient_banners_do_not_clobber_menus_pickers_keyboard_or_pause_banner);
++    RUN_TEST(test_utf8_rfc3629_suffix_trimming_on_resend);
++    RUN_TEST(test_message_store_pool_exact_fit_and_wrap_invalidation);
++    RUN_TEST(test_stale_menu_click_view_switch_and_candidate_change_blocked);
++    RUN_TEST(test_pending_resend_blocks_input_and_intercepts_keyboard);
++    RUN_TEST(test_message_store_flash_reload_assigns_fresh_seq_and_tracks_dirty);
++    RUN_TEST(test_send_text_payload_clamping_and_send_bell_no_oob);
 +
 +    const char *dumpDir = getenv("KIDLOCK_DUMP_SCREENSHOTS");
 +    if (dumpDir && dumpDir[0]) {
